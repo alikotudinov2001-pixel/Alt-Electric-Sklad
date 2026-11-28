@@ -131,6 +131,8 @@ async function initCloud(cfg){
     signIn:(e,p)=>authM.signInWithEmailAndPassword(auth,e,p),
     signOut:()=>authM.signOut(auth),
     resetPassword:e=>authM.sendPasswordResetEmail(auth,e),
+    // История читается только по кнопке, чтобы не тратить бесплатный лимит чтений при каждом открытии.
+    async loadEvents(){let s=await fs.getDocs(fs.query(eventsCol,fs.orderBy('ts','desc'),fs.limit(200)));return s.docs.map(d=>{let e=d.data({serverTimestamps:'estimate'});return {...e,ts:e.ts&&e.ts.toMillis?e.ts.toMillis():(e.clientTs||0)}})},
     async commit(ids,fn){
       if(!navigator.onLine)fail('Нет интернета — операция не сохранена');
       await fs.runTransaction(fdb,async tx=>{
@@ -162,7 +164,6 @@ async function initCloud(cfg){
     unsub.push(fs.onSnapshot(fs.doc(fdb,'config','access'),s=>{let a=(s.data()||{}).admins;store.isAdmin=Array.isArray(a)&&a.map(e=>String(e).toLowerCase()).includes(String(user.email||'').toLowerCase());scheduleRender()},err=>console.error(err)));
     unsub.push(fs.onSnapshot(itemsCol,s=>{db.items=s.docs.map(d=>normalizeItem(d.data()));store.itemsLoaded=true;store.denied=false;scheduleRender()},onErr));
     unsub.push(fs.onSnapshot(metaRef,s=>{let m=s.data()||{};db.points=Array.isArray(m.points)?m.points:[];db.manualOrder=m.manualOrder||{};scheduleRender()},onErr));
-    unsub.push(fs.onSnapshot(fs.query(eventsCol,fs.orderBy('ts','desc'),fs.limit(200)),s=>{db.events=s.docs.map(d=>{let e=d.data({serverTimestamps:'estimate'});return {...e,ts:e.ts&&e.ts.toMillis?e.ts.toMillis():(e.clientTs||0)}});scheduleRender()},onErr));
   });
   return cloud;
 }
@@ -342,6 +343,10 @@ function itemModal(id){
     if($('itemSave'))$('itemSave').disabled=false;if(ok)hide()};
 }
 
+/* ---------- safety reminder after a trip is confirmed ---------- */
+const WARN_SVG='<svg class="warnsign" viewBox="0 0 120 108" aria-hidden="true"><defs><linearGradient id="wgR" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#ff6b5e"/><stop offset=".5" stop-color="#e5141d"/><stop offset="1" stop-color="#a8050e"/></linearGradient><linearGradient id="wgH" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#fff" stop-opacity=".85"/><stop offset="1" stop-color="#fff" stop-opacity="0"/></linearGradient><filter id="wgS" x="-20%" y="-20%" width="140%" height="150%"><feDropShadow dx="0" dy="3" stdDeviation="2.5" flood-color="#6d0007" flood-opacity=".35"/></filter></defs><g filter="url(#wgS)"><path d="M60 10 L111 97 H9 Z" fill="#fff" stroke="url(#wgR)" stroke-width="15" stroke-linejoin="round"/><rect x="52.5" y="35" width="15" height="38" rx="7.5" fill="url(#wgR)"/><circle cx="60" cy="85" r="8" fill="url(#wgR)"/></g><path d="M54 14 L16 90" stroke="url(#wgH)" stroke-width="3.5" stroke-linecap="round" opacity=".7"/><rect x="55" y="38" width="4" height="22" rx="2" fill="#fff" opacity=".45"/><circle cx="57.5" cy="82.5" r="2.2" fill="#fff" opacity=".5"/></svg>';
+function safetyNotice(){show('<div class="safety">'+WARN_SVG+'<h2>Не забудь СИЗ<br>и соблюдай ТБ</h2><button class="action primary" id="cancel">Понятно</button></div>')}
+
 /* ---------- issue: trip or stationary ---------- */
 function issueModal(){
   let picked=Object.entries(drafts).map(([id,n])=>[db.items.find(x=>String(x.id)===id),Number(n)]).filter(([x,n])=>x&&n>0);if(!picked.length)return toast('Сначала выберите оборудование');
@@ -365,7 +370,7 @@ function issueModal(){
       if(!station)ctx.addPoint(place);
     },extra?'Довоз оформлен':station?'Стационар оформлен':'Выезд оформлен');
     if($('issueSave'))$('issueSave').disabled=false;
-    if(ok){drafts={};addTarget=null;hide();screen=station?'Стационар':'На выезде';render()}};
+    if(ok){drafts={};addTarget=null;hide();screen=station?'Стационар':'На выезде';render();if(!station)safetyNotice()}};
 }
 
 /* ---------- backup / restore / history ---------- */
@@ -385,7 +390,8 @@ $('restoreFile').onchange=async e=>{let f=e.target.files?.[0];if(!f)return;if(ad
   }catch(err){console.error(err);toast('Файл не похож на резервную копию склада')}
   finally{e.target.value=''}};
 $('search').oninput=render;
-$('history').onclick=()=>show(`<button class="x" id="close">×</button><h2>История</h2><p>Выдачи, возвраты и изменения${db.events.length>=200?' · последние 200 записей':''}</p>${db.events.length?db.events.slice(0,200).map(e=>`<div class="outrow"><span><b>${esc(e.name)}</b><div class="desc">${esc(e.action)}${e.place?' · '+esc(e.place):''} · ${esc(e.qty)} · ${esc(fmtTime(e))}${e.person?' · оформил: '+esc(e.person):''}${e.by&&loginName(e.by)!==e.person?' · '+esc(loginName(e.by)):''}${e.note?' · '+esc(e.note):''}</div></span></div>`).join(''):'<div class="empty">Записей пока нет</div>'}<div class="foot"><button class="action" id="cancel">Закрыть</button></div>`);
+function showHistory(events){show(`<button class="x" id="close">×</button><h2>История</h2><p>Выдачи, возвраты и изменения${events.length>=200?' · последние 200 записей':''}</p>${events.length?events.slice(0,200).map(e=>`<div class="outrow"><span><b>${esc(e.name)}</b><div class="desc">${esc(e.action)}${e.place?' · '+esc(e.place):''} · ${esc(e.qty)} · ${esc(fmtTime(e))}${e.person?' · оформил: '+esc(e.person):''}${e.by&&loginName(e.by).toLowerCase()!==String(e.person||'').toLowerCase()?' · '+esc(loginName(e.by)):''}${e.note?' · '+esc(e.note):''}</div></span></div>`).join(''):'<div class="empty">Записей пока нет</div>'}<div class="foot"><button class="action" id="cancel">Закрыть</button></div>`)}
+$('history').onclick=async()=>{if(store.mode!=='cloud')return showHistory(db.events);show('<div class="empty">Загрузка истории…</div>');try{showHistory(await store.cloud.loadEvents())}catch(err){console.error(err);hide();toast(errText(err))}};
 
 /* ---------- start ---------- */
 const cfg=window.FIREBASE_CONFIG;
