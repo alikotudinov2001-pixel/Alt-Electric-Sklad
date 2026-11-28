@@ -8,3 +8,6 @@ window.FIREBASE_CONFIG = {
   messagingSenderId: "5295736173",
   appId: "1:5295736173:web:afe8dc053caa259ee98664"
 };
+
+// Публичный ключ Web Push (Cloud Messaging → Web Push certificates). Не секретный.
+window.FIREBASE_VAPID_KEY = "BPZj5iUenuW07yTeaNP4kyvZUdvGH9PEJ4ppmx9qekXUtEs3zaaHKNu3E4aMAlLNvAYwKzNt8w51IDOUz0Xw-rI";
