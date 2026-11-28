@@ -178,7 +178,7 @@ async function initCloud(cfg){
     try{if(window.Notification&&Notification.permission==='granted'&&localStorage.getItem('sklad-push'))cloud.registerPush().catch(err=>console.warn('push refresh',err))}catch(err){}
     unsub.push(fs.onSnapshot(fs.doc(fdb,'config','access'),s=>{let a=(s.data()||{}).admins;store.isAdmin=Array.isArray(a)&&a.map(e=>String(e).toLowerCase()).includes(String(user.email||'').toLowerCase());let nm=(s.data()||{}).names;store.names=nm&&typeof nm==='object'?nm:{};scheduleRender()},err=>console.error(err)));
     unsub.push(fs.onSnapshot(itemsCol,s=>{db.items=s.docs.map(d=>normalizeItem(d.data()));store.itemsLoaded=true;store.denied=false;scheduleRender()},onErr));
-    unsub.push(fs.onSnapshot(fs.collection(fdb,'venues'),s=>{db.venues=s.docs.map(d=>({...d.data(),id:d.id}));scheduleRender()},onErr));
+    unsub.push(fs.onSnapshot(fs.collection(fdb,'venues'),s=>{db.venues=s.docs.map(d=>({...d.data(),id:d.id}));scheduleRender()},err=>console.error('venues',err)));
     unsub.push(fs.onSnapshot(metaRef,s=>{let m=s.data()||{};db.points=Array.isArray(m.points)?m.points:[];db.manualOrder=m.manualOrder||{};scheduleRender()},onErr));
   });
   return cloud;

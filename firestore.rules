@@ -33,6 +33,11 @@ service cloud.firestore {
       allow create, delete: if admin();
       allow update: if admin() || (staff() && onlyChanged(['points']));
     }
+    // Точки монтажа: записывают все сотрудники, удаляет только админ.
+    match /venues/{venueId} {
+      allow read, create, update: if staff();
+      allow delete: if admin();
+    }
     // Устройства для пуш-напоминаний: сотрудник записывает только свой токен, читать список нельзя.
     match /pushTokens/{tokenId} {
       allow create, update: if staff() && request.resource.data.email == request.auth.token.email.lower();
