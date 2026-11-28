@@ -161,7 +161,7 @@ async function initCloud(cfg){
     db={items:[],events:[],points:[],manualOrder:{}};
     if(!user){showLogin();render();return}
     hideLogin();render();
-    unsub.push(fs.onSnapshot(fs.doc(fdb,'config','access'),s=>{let a=(s.data()||{}).admins;store.isAdmin=Array.isArray(a)&&a.map(e=>String(e).toLowerCase()).includes(String(user.email||'').toLowerCase());scheduleRender()},err=>console.error(err)));
+    unsub.push(fs.onSnapshot(fs.doc(fdb,'config','access'),s=>{let a=(s.data()||{}).admins;store.isAdmin=Array.isArray(a)&&a.map(e=>String(e).toLowerCase()).includes(String(user.email||'').toLowerCase());let nm=(s.data()||{}).names;store.names=nm&&typeof nm==='object'?nm:{};scheduleRender()},err=>console.error(err)));
     unsub.push(fs.onSnapshot(itemsCol,s=>{db.items=s.docs.map(d=>normalizeItem(d.data()));store.itemsLoaded=true;store.denied=false;scheduleRender()},onErr));
     unsub.push(fs.onSnapshot(metaRef,s=>{let m=s.data()||{};db.points=Array.isArray(m.points)?m.points:[];db.manualOrder=m.manualOrder||{};scheduleRender()},onErr));
   });
@@ -176,6 +176,8 @@ function scheduleRender(){let a=document.activeElement;if(a&&a.matches&&a.matche
 const LOGIN_DOMAIN='alt-sklad.app';
 const toEmail=s=>{s=String(s||'').trim().toLowerCase();return s.includes('@')?s:s+'@'+LOGIN_DOMAIN};
 const loginName=email=>String(email||'').replace('@'+LOGIN_DOMAIN,'');
+// Имя сотрудника для записей: из config/access.names по логину (alik → «Алик»), иначе логин с большой буквы.
+const staffName=email=>{let e=String(email||'').toLowerCase(),n=(store.names||{})[loginName(e)];if(n)return String(n);let l=loginName(e);return l.charAt(0).toUpperCase()+l.slice(1)};
 function showLogin(){
   $('login').classList.add('open');
   $('loginForm').onsubmit=async e=>{e.preventDefault();let email=toEmail($('loginEmail').value),pass=$('loginPass').value,btn=$('loginBtn');$('loginErr').textContent='';btn.disabled=true;btn.textContent='Вход…';
@@ -192,7 +194,7 @@ function startAdd(t){addTarget=t;drafts={};screen='Склад';$('search').value
 const SUBTITLES={'Склад':'','На выезде':'Выдано на мероприятия · можно оформить возврат','Стационар':'Оборудование, закреплённое за точками','Ремонт':'Оборудование с неисправностями · учёт до ремонта'};
 function renderChrome(){
   let cloud=store.mode==='cloud';
-  $('userbox').innerHTML=cloud&&store.user?'<span class="who">'+esc(loginName(store.user.email))+(store.isAdmin?' · админ':'')+'</span><button class="action small" id="logout">Выйти</button>':'';
+  $('userbox').innerHTML=cloud&&store.user?'<span class="who">'+esc(staffName(store.user.email))+(store.isAdmin?' · админ':'')+'</span><button class="action small" id="logout">Выйти</button>':'';
   if($('logout'))$('logout').onclick=()=>{if(confirm('Выйти из аккаунта на этом устройстве?'))store.cloud.signOut()};
   $('bottomnote').textContent=cloud?'Данные общие для всех сотрудников и обновляются автоматически.':'Данные хранятся только в этом браузере. Для общей работы откройте облачную версию приложения.';
 }
@@ -355,13 +357,13 @@ function issueModal(){
   let stations=[...new Set(db.items.flatMap(x=>x.fixed.map(m=>m.place)).filter(Boolean))];
   let pre=addTarget?(addTarget.kind==='trip'?'trip:'+addTarget.key:'station:'+addTarget.place):'';
   let opt=(v,label)=>`<option value="${esc(v)}" ${pre===v?'selected':''}>${esc(label)}</option>`;
-  let lastPerson='';try{lastPerson=localStorage.getItem('sklad-person')||''}catch(err){}if(!lastPerson&&store.user){let n=loginName(store.user.email);lastPerson=n.charAt(0).toUpperCase()+n.slice(1)}
-  show(`<button class="x" id="close">×</button><h2>${addTarget?'Довоз на точку':'Шаг 2 · выберите точку'}</h2><p>Выбрано ${picked.length} ${plural(picked.length,'позиция','позиции','позиций')}: ${picked.map(([x,n])=>esc(x.name)+(x.size?' ('+esc(x.size)+')':'')+' × '+n).join(', ')}</p><form id="issue"><div class="field"><label>Точка / мероприятие</label><select name="place" required><option value="">Выберите точку</option>${trips.size?`<optgroup label="Довезти на текущий выезд">${[...trips].map(([k,t])=>opt('trip:'+k,t.place+(t.person?' · '+t.person:''))).join('')}</optgroup>`:''}<optgroup label="Новый выезд">${points.map(p=>opt(p,p)).join('')}<option value="__new">＋ Добавить новую точку…</option></optgroup><optgroup label="Стационар"><option value="__station">＋ Новая стационарная точка…</option>${stations.map(p=>opt('station:'+p,'Добавить на «'+p+'»')).join('')}</optgroup></select></div><div class="field" id="newPointField" style="display:none"><label>Название точки</label><input name="newPlace" placeholder="Введите название" maxlength="120" disabled></div><div class="field" id="stationPointField" style="display:none"><label>Где находится стационар</label><input name="stationPlace" placeholder="Например: Астана, театр" maxlength="120" disabled></div><div class="field"><label>Кто оформляет</label><input name="person" placeholder="Имя сотрудника" required maxlength="80" value="${esc(lastPerson)}"></div><div class="foot"><button type="button" class="action" id="cancel">Назад</button><button class="action primary" id="issueSave">Подтвердить →</button></div></form>`);
+  let fixedPerson=store.mode==='cloud'&&store.user?staffName(store.user.email):'',lastPerson='';try{lastPerson=localStorage.getItem('sklad-person')||''}catch(err){}
+  show(`<button class="x" id="close">×</button><h2>${addTarget?'Довоз на точку':'Шаг 2 · выберите точку'}</h2><p>Выбрано ${picked.length} ${plural(picked.length,'позиция','позиции','позиций')}: ${picked.map(([x,n])=>esc(x.name)+(x.size?' ('+esc(x.size)+')':'')+' × '+n).join(', ')}</p><form id="issue"><div class="field"><label>Точка / мероприятие</label><select name="place" required><option value="">Выберите точку</option>${trips.size?`<optgroup label="Довезти на текущий выезд">${[...trips].map(([k,t])=>opt('trip:'+k,t.place+(t.person?' · '+t.person:''))).join('')}</optgroup>`:''}<optgroup label="Новый выезд">${points.map(p=>opt(p,p)).join('')}<option value="__new">＋ Добавить новую точку…</option></optgroup><optgroup label="Стационар"><option value="__station">＋ Новая стационарная точка…</option>${stations.map(p=>opt('station:'+p,'Добавить на «'+p+'»')).join('')}</optgroup></select></div><div class="field" id="newPointField" style="display:none"><label>Название точки</label><input name="newPlace" placeholder="Введите название" maxlength="120" disabled></div><div class="field" id="stationPointField" style="display:none"><label>Где находится стационар</label><input name="stationPlace" placeholder="Например: Астана, театр" maxlength="120" disabled></div><div class="field"><label>Кто оформляет</label>${fixedPerson?`<div class="issuer">${esc(fixedPerson)}</div>`:`<input name="person" placeholder="Имя сотрудника" required maxlength="80" value="${esc(lastPerson)}">`}</div><div class="foot"><button type="button" class="action" id="cancel">Назад</button><button class="action primary" id="issueSave">Подтвердить →</button></div></form>`);
   let sel=document.querySelector('#issue select[name=place]'),newInput=document.querySelector('#issue input[name=newPlace]'),stationInput=document.querySelector('#issue input[name=stationPlace]');
   sel.onchange=()=>{let isNew=sel.value==='__new',isStation=sel.value==='__station';$('newPointField').style.display=isNew?'':'none';$('stationPointField').style.display=isStation?'':'none';newInput.disabled=!isNew;newInput.required=isNew;stationInput.disabled=!isStation;stationInput.required=isStation};
-  $('issue').onsubmit=async e=>{e.preventDefault();let d=Object.fromEntries(new FormData(e.target)),v=d.place||'',tripAdd=v.startsWith('trip:'),stAdd=v.startsWith('station:'),extra=tripAdd||stAdd,station=v==='__station'||stAdd,place=(tripAdd?(trips.get(v.slice(5))||{}).place||'':stAdd?v.slice(8):v==='__station'?d.stationPlace:(v==='__new'?d.newPlace:v)||'').trim(),person=(d.person||'').trim();
+  $('issue').onsubmit=async e=>{e.preventDefault();let d=Object.fromEntries(new FormData(e.target)),v=d.place||'',tripAdd=v.startsWith('trip:'),stAdd=v.startsWith('station:'),extra=tripAdd||stAdd,station=v==='__station'||stAdd,place=(tripAdd?(trips.get(v.slice(5))||{}).place||'':stAdd?v.slice(8):v==='__station'?d.stationPlace:(v==='__new'?d.newPlace:v)||'').trim(),person=(fixedPerson||d.person||'').trim();
     if(!place)return toast('Выберите или укажите точку');if(!person)return toast('Укажите сотрудника');
-    try{localStorage.setItem('sklad-person',person)}catch(err){}
+    if(!fixedPerson)try{localStorage.setItem('sklad-person',person)}catch(err){}
     let tripId=tripAdd?v.slice(5):(station?'СТАЦ-':'ВЫЕЗД-')+Date.now()+'-'+Math.random().toString(36).slice(2,7);
     $('issueSave').disabled=true;
     let ok=await commit(picked.map(([x])=>x.id),ctx=>{
@@ -390,7 +392,7 @@ $('restoreFile').onchange=async e=>{let f=e.target.files?.[0];if(!f)return;if(ad
   }catch(err){console.error(err);toast('Файл не похож на резервную копию склада')}
   finally{e.target.value=''}};
 $('search').oninput=render;
-function showHistory(events){show(`<button class="x" id="close">×</button><h2>История</h2><p>Выдачи, возвраты и изменения${events.length>=200?' · последние 200 записей':''}</p>${events.length?events.slice(0,200).map(e=>`<div class="outrow"><span><b>${esc(e.name)}</b><div class="desc">${esc(e.action)}${e.place?' · '+esc(e.place):''} · ${esc(e.qty)} · ${esc(fmtTime(e))}${e.person?' · оформил: '+esc(e.person):''}${e.by&&loginName(e.by).toLowerCase()!==String(e.person||'').toLowerCase()?' · '+esc(loginName(e.by)):''}${e.note?' · '+esc(e.note):''}</div></span></div>`).join(''):'<div class="empty">Записей пока нет</div>'}<div class="foot"><button class="action" id="cancel">Закрыть</button></div>`)}
+function showHistory(events){show(`<button class="x" id="close">×</button><h2>История</h2><p>Выдачи, возвраты и изменения${events.length>=200?' · последние 200 записей':''}</p>${events.length?events.slice(0,200).map(e=>`<div class="outrow"><span><b>${esc(e.name)}</b><div class="desc">${esc(e.action)}${e.place?' · '+esc(e.place):''} · ${esc(e.qty)} · ${esc(fmtTime(e))}${e.person?' · оформил: '+esc(e.person):''}${e.by&&staffName(e.by).toLowerCase()!==String(e.person||'').toLowerCase()&&loginName(e.by).toLowerCase()!==String(e.person||'').toLowerCase()?' · '+esc(staffName(e.by)):''}${e.note?' · '+esc(e.note):''}</div></span></div>`).join(''):'<div class="empty">Записей пока нет</div>'}<div class="foot"><button class="action" id="cancel">Закрыть</button></div>`)}
 $('history').onclick=async()=>{if(store.mode!=='cloud')return showHistory(db.events);show('<div class="empty">Загрузка истории…</div>');try{showHistory(await store.cloud.loadEvents())}catch(err){console.error(err);hide();toast(errText(err))}};
 
 /* ---------- theme ---------- */
