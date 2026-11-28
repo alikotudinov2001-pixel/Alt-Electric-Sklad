@@ -185,7 +185,9 @@ function showLogin(){
 function hideLogin(){$('login').classList.remove('open');$('loginPass').value=''}
 
 /* ---------- rendering ---------- */
-let screen='Склад',opened=new Set(),drafts={};
+let screen='Склад',opened=new Set(),drafts={},addTarget=null;
+// Довоз: дополнительная выдача на уже оформленный выезд (тот же tripId) или стационарную точку.
+function startAdd(t){addTarget=t;drafts={};screen='Склад';$('search').value='';render();window.scrollTo(0,0);toast('Выберите, что довезти на «'+t.place+'»')}
 const SUBTITLES={'Склад':'Свободное оборудование по категориям','На выезде':'Выдано на мероприятия · можно оформить возврат','Стационар':'Оборудование, закреплённое за точками','Ремонт':'Оборудование с неисправностями · учёт до ремонта'};
 function renderChrome(){
   let cloud=store.mode==='cloud';
@@ -210,11 +212,11 @@ function render(){
   $('nav').innerHTML=nav.map(([s,n])=>`<button data-screen="${s}" class="${screen===s?'active':''}">${s}<em>${n}</em></button>`).join('');
   document.querySelectorAll('[data-screen]').forEach(b=>b.onclick=()=>{screen=b.dataset.screen;render()});
   let q=$('search').value.toLowerCase().trim();$('search').placeholder=screen==='Склад'?'Найти оборудование…':'Найти точку или оборудование…';
-  if(screen==='Склад')renderStock(items,q);if(screen==='На выезде')renderMoves(items,q,'out');if(screen==='Стационар')renderMoves(items,q,'fixed');if(screen==='Ремонт')renderRepair(items,q);
+  if(screen==='Склад')renderStock(items,q);if(screen==='Склад'&&addTarget){$('content').insertAdjacentHTML('afterbegin','<div class="addbanner"><span>Довоз на «<b>'+esc(addTarget.place)+'</b>»: выберите оборудование и нажмите «Добавить»</span><button class="action small" id="addCancel">Отмена</button></div>');$('addCancel').onclick=()=>{addTarget=null;drafts={};render()}}if(screen==='На выезде')renderMoves(items,q,'out');if(screen==='Стационар')renderMoves(items,q,'fixed');if(screen==='Ремонт')renderRepair(items,q);
   let problems=inventoryIssues();if(problems.length)content.insertAdjacentHTML('afterbegin','<div class="empty warn"><b>Найдены ошибки остатков</b><br>'+problems.map(esc).join('<br>')+'</div>');
   $('add').onclick=()=>itemModal();
   Object.keys(drafts).forEach(id=>{let x=items.find(a=>String(a.id)===id);if(!x||drafts[id]>available(x))drafts[id]=x?available(x):0});
-  let count=Object.values(drafts).filter(n=>n>0).length;$('issuebar').classList.toggle('show',screen==='Склад'&&count>0);$('pickedCount').textContent=`Выбрано позиций: ${count}`;$('issueButton').onclick=issueModal;
+  let count=Object.values(drafts).filter(n=>n>0).length;$('issuebar').classList.toggle('show',screen==='Склад'&&count>0);$('pickedCount').textContent=`Выбрано позиций: ${count}`;$('issueButton').textContent=addTarget?'Добавить →':'Далее →';$('issueButton').onclick=issueModal;
 }
 function renderSetup(){
   ['sumStock','sumOut','sumFixed'].forEach(id=>$(id).textContent='0');$('nav').innerHTML='';$('add').style.display='none';
@@ -233,14 +235,14 @@ function row(x){
   if(outs)place.push('<span class="b">'+outs+' на выезде</span>');
   x.fixed.forEach(f=>place.push('<span class="b f">'+esc(f.place)+' · '+f.qty+'</span>'));
   if(bad)place.push('<span class="b r">'+bad+' неисправно</span>');
-  if(!place.length)place.push('<span>На складе</span>');
+  if(!place.length)place.push('<span class="home">На складе</span>');
   let description='';
   if(x.cat==='32ые кабеля'&&sizeText)description=/^\d+(?:[.,]\d+)?$/.test(sizeText)?sizeText+' метров':sizeText;
   else if(x.cat==='Водные кабеля'&&sizeText){let m=sizeText.match(/^(\d+(?:[.,]\d+)?)\s*(?:м|метров)?$/i);description=m?m[1]+'м':sizeText.trim()}
   else if(sizeText)description=sizeText;
   let control='<button data-minus="'+x.id+'" aria-label="Меньше">−</button><input data-num="'+x.id+'" type="number" inputmode="numeric" min="0" max="'+available(x)+'" value="'+(drafts[x.id]||0)+'"><button data-plus="'+x.id+'" aria-label="Больше">+</button>';
   let admin=store.isAdmin;
-  return '<div class="item stock-row" data-item-id="'+x.id+'"><div class="item-name-cell">'+(admin?'<span class="drag-handle" title="Перетащить позицию" aria-label="Перетащить позицию">☰</span>':'')+'<div class="item-label"><div class="iname">'+esc(x.name)+'</div>'+(description?'<div class="desc">'+esc(description)+'</div>':'')+'</div></div><div class="unitcol">'+esc(x.qty)+' '+esc(x.unit)+'</div><div class="unitcol">'+available(x)+' '+esc(x.unit)+'</div><div class="where">'+place.join(' ')+'</div><div class="adjust">'+control+(admin?'<button class="edit" data-edit="'+x.id+'" aria-label="Редактировать">⋯</button>':'')+'</div></div>';
+  return '<div class="item stock-row" data-item-id="'+x.id+'"><div class="item-name-cell">'+(admin?'<span class="drag-handle" title="Перетащить позицию" aria-label="Перетащить позицию">☰</span>':'')+'<div class="item-label"><div class="iname">'+esc(x.name)+'</div>'+(description?'<div class="desc">'+esc(description)+'</div>':'')+'<div class="stockline">На складе <b>'+available(x)+'</b> из '+x.qty+' '+esc(x.unit)+'</div></div></div><div class="unitcol">'+esc(x.qty)+' '+esc(x.unit)+'</div><div class="unitcol">'+available(x)+' '+esc(x.unit)+'</div><div class="where">'+place.join(' ')+'</div><div class="adjust">'+control+(admin?'<button class="edit" data-edit="'+x.id+'" aria-label="Редактировать">⋯</button>':'')+'</div></div>';
 }
 const cableSize=x=>parseInt(x.name.match(/(95|50|35|25|16|10)/)?.[0]||'0');
 function orderedCategory(cat,items){
@@ -260,6 +262,7 @@ function renderStock(items,q){
 }
 function qtyModal({title,info,label,max,value,button,note},onSave){
   show('<button class="x" id="close">×</button><h2>'+title+'</h2><p>'+info+'</p><form id="qtyForm"><div class="field"><label>'+label+'</label><input id="qtyInput" type="number" inputmode="numeric" min="1" max="'+max+'" value="'+value+'"></div>'+(note?'<div class="field"><label>Что случилось</label><input id="noteInput" maxlength="300" placeholder="Например: повреждён разъём"></div>':'')+'<div class="foot"><button class="action" type="button" id="cancel">Отмена</button><button class="action primary" id="qtySave">'+button+'</button></div></form>');
+  clearOnFocus($('qtyInput'));
   $('qtyForm').onsubmit=async e=>{e.preventDefault();let n=readQty($('qtyInput').value,max);if(!n)return toast('Укажите количество от 1 до '+max);let btn=$('qtySave');btn.disabled=true;let ok=await onSave(n,note?$('noteInput').value.trim():'');btn.disabled=false;if(ok)hide()};
 }
 const stale=()=>fail('Запись уже изменена другим сотрудником — проверьте актуальные данные');
@@ -274,8 +277,10 @@ function renderMoves(items,q,type){
   items.forEach(x=>{if(type==='out')moveRows(x,'out').forEach(m=>entries.push({place:m.place||'Место не указано',trip:m.tripId||m.id,x,m}));else x.fixed.forEach(m=>entries.push({place:m.place||'Место не указано',trip:m.id,x,m}))});
   let grouped=new Map;
   entries.filter(e=>(e.place+' '+e.x.name+' '+e.x.size+' '+(e.m.person||'')).toLowerCase().includes(q)).forEach(e=>{let key=type==='out'?e.trip:e.place;if(!grouped.has(key))grouped.set(key,{place:e.place,trip:e.trip,arr:[]});grouped.get(key).arr.push(e)});
-  $('content').innerHTML=grouped.size?[...grouped.values()].map(({place,trip,arr})=>'<details class="outcard"><summary class="outhead"><div><div class="outtitle">'+esc(place)+'</div><div class="outmeta">'+(type==='out'?'Выезд':'Стационар')+' · '+arr.length+' '+plural(arr.length,'позиция','позиции','позиций')+(arr[0].m.person?' · оформил: '+esc(arr[0].m.person):'')+'</div></div>'+(type==='out'?'<button class="action primary" data-trip-return="'+esc(trip)+'">Вернулось на базу</button>':'<button class="action primary" data-fixed-return="'+esc(place)+'">Снять всё с точки</button>')+'</summary>'+arr.map(e=>'<div class="outrow"><span><b>'+esc(e.x.name)+'</b><div class="desc">'+(e.x.size?esc(e.x.size)+' · ':'')+e.m.qty+' '+esc(e.x.unit)+'</div></span>'+(type==='out'?'<span class="outtools"><button data-partial="'+e.x.id+'" data-move="'+esc(e.m.id)+'">Принять часть</button><button data-fault="'+e.x.id+'" data-move="'+esc(e.m.id)+'">Неисправно</button></span>':'<button class="action" data-remove-fixed="'+e.x.id+'" data-move="'+esc(e.m.id)+'">Снять с точки</button>')+'</div>').join('')+'</details>').join(''):'<div class="empty">Здесь пока ничего нет</div>';
+  $('content').innerHTML=grouped.size?[...grouped.values()].map(({place,trip,arr})=>'<details class="outcard"><summary class="outhead"><div><div class="outtitle">'+esc(place)+'</div><div class="outmeta">'+(type==='out'?'Выезд':'Стационар')+' · '+arr.length+' '+plural(arr.length,'позиция','позиции','позиций')+(arr[0].m.person?' · оформил: '+esc(arr[0].m.person):'')+'</div></div>'+'<span class="btns">'+(type==='out'?'<button class="action" data-trip-add="'+esc(trip)+'">＋ Довезти</button><button class="action primary" data-trip-return="'+esc(trip)+'">Вернулось на базу</button>':'<button class="action" data-fixed-add="'+esc(place)+'">＋ Добавить</button><button class="action primary" data-fixed-return="'+esc(place)+'">Снять всё с точки</button>')+'</span></summary>'+arr.map(e=>'<div class="outrow"><span><b>'+esc(e.x.name)+'</b><div class="desc">'+(e.x.size?esc(e.x.size)+' · ':'')+e.m.qty+' '+esc(e.x.unit)+'</div></span>'+(type==='out'?'<span class="outtools"><button data-partial="'+e.x.id+'" data-move="'+esc(e.m.id)+'">Принять часть</button><button data-fault="'+e.x.id+'" data-move="'+esc(e.m.id)+'">Неисправно</button></span>':'<button class="action" data-remove-fixed="'+e.x.id+'" data-move="'+esc(e.m.id)+'">Снять с точки</button>')+'</div>').join('')+'</details>').join(''):'<div class="empty">Здесь пока ничего нет</div>';
 
+  document.querySelectorAll('[data-trip-add]').forEach(btn=>btn.onclick=ev=>{ev.preventDefault();ev.stopPropagation();let t=btn.dataset.tripAdd,m=db.items.flatMap(x=>moveRows(x,'out')).find(m=>(m.tripId||m.id)===t);if(m)startAdd({kind:'trip',key:t,place:m.place,person:m.person})});
+  document.querySelectorAll('[data-fixed-add]').forEach(btn=>btn.onclick=ev=>{ev.preventDefault();ev.stopPropagation();let p=btn.dataset.fixedAdd;startAdd({kind:'station',key:p,place:p})});
   document.querySelectorAll('[data-trip-return]').forEach(btn=>btn.onclick=ev=>{ev.preventDefault();ev.stopPropagation();let trip=btn.dataset.tripReturn,ids=db.items.filter(x=>moveRows(x,'out').some(m=>(m.tripId||m.id)===trip)).map(x=>x.id);if(!ids.length)return;let place=db.items.flatMap(x=>moveRows(x,'out')).find(m=>(m.tripId||m.id)===trip).place;
     if(!confirm('Вернуть на склад всё оборудование с точки «'+place+'»?'))return;
     commit(ids,ctx=>{let n=0;ids.forEach(id=>{let x=ctx.get(id);x.moves=x.moves.filter(m=>{if(m.type==='out'&&(m.tripId||m.id)===trip){ctx.log(x,'возврат на базу',m.qty,m.place,m.person);n++;return false}return true})});if(!n)fail('Этот выезд уже закрыт')},'Выезд возвращён на склад')});
@@ -308,16 +313,19 @@ function bindReorder(){document.querySelectorAll('.drag-handle').forEach(h=>{h.o
   h.onpointerup=()=>finish(true);h.onpointercancel=()=>finish(false)}})}
 
 /* ---------- picking quantities ---------- */
-function updateIssuebar(){let n=Object.values(drafts).filter(v=>v>0).length;$('issuebar').classList.toggle('show',screen==='Склад'&&n>0);$('pickedCount').textContent=`Выбрано позиций: ${n}`}
+// Нажали на поле: 0 исчезает (сразу пишем 5, а не 05/50), другое число выделяется целиком.
+function clearOnFocus(inp){inp.addEventListener('focus',()=>{if(inp.value==='0')inp.value='';else setTimeout(()=>{try{inp.select()}catch(err){}},0)})}
+function updateIssuebar(){let n=Object.values(drafts).filter(v=>v>0).length;$('issuebar').classList.toggle('show',screen==='Склад'&&n>0);$('pickedCount').textContent=`Выбрано позиций: ${n}`;$('issueButton').textContent=addTarget?'Добавить →':'Далее →'}
 function bindAdjust(){
   document.querySelectorAll('[data-num]').forEach(inp=>{
     inp.oninput=()=>{let x=db.items.find(a=>a.id==inp.dataset.num);drafts[x.id]=Math.min(available(x),Math.max(0,Math.floor(+inp.value)||0));updateIssuebar()};
     inp.onchange=()=>{let x=db.items.find(a=>a.id==inp.dataset.num);if(Number(inp.value)>available(x))toast('Доступно только '+available(x)+' '+x.unit);inp.value=drafts[x.id]||0};
+    clearOnFocus(inp);inp.addEventListener('blur',()=>{if(inp.value==='')inp.value=drafts[inp.dataset.num]||0});
   });
   document.querySelectorAll('[data-minus]').forEach(b=>b.onclick=()=>draftChange(+b.dataset.minus,-1));
   document.querySelectorAll('[data-plus]').forEach(b=>b.onclick=()=>draftChange(+b.dataset.plus,1));
 }
-function draftChange(id,by){let x=db.items.find(a=>a.id===id);drafts[id]=Math.max(0,Math.min(available(x),(drafts[id]||0)+by));render()}
+function draftChange(id,by){let x=db.items.find(a=>a.id===id);if(!x)return;let was=drafts[id]||0;drafts[id]=Math.max(0,Math.min(available(x),was+by));if(by>0&&drafts[id]===was)toast('Доступно только '+available(x)+' '+x.unit);let inp=document.querySelector('[data-num="'+id+'"]');if(inp)inp.value=drafts[id];updateIssuebar()}
 
 /* ---------- item add / edit ---------- */
 function itemModal(id){
@@ -338,22 +346,26 @@ function itemModal(id){
 function issueModal(){
   let picked=Object.entries(drafts).map(([id,n])=>[db.items.find(x=>String(x.id)===id),Number(n)]).filter(([x,n])=>x&&n>0);if(!picked.length)return toast('Сначала выберите оборудование');
   let points=[...new Set([...(db.points||[]),...db.items.flatMap(x=>moveRows(x,'out').map(m=>m.place)).filter(Boolean)])];
+  let trips=new Map;db.items.forEach(x=>moveRows(x,'out').forEach(m=>{let k=m.tripId||m.id;if(!trips.has(k))trips.set(k,{place:m.place,person:m.person})}));
+  let stations=[...new Set(db.items.flatMap(x=>x.fixed.map(m=>m.place)).filter(Boolean))];
+  let pre=addTarget?(addTarget.kind==='trip'?'trip:'+addTarget.key:'station:'+addTarget.place):'';
+  let opt=(v,label)=>`<option value="${esc(v)}" ${pre===v?'selected':''}>${esc(label)}</option>`;
   let lastPerson='';try{lastPerson=localStorage.getItem('sklad-person')||''}catch(err){}if(!lastPerson&&store.user){let n=loginName(store.user.email);lastPerson=n.charAt(0).toUpperCase()+n.slice(1)}
-  show(`<button class="x" id="close">×</button><h2>Шаг 2 · выберите точку</h2><p>Выбрано ${picked.length} ${plural(picked.length,'позиция','позиции','позиций')}: ${picked.map(([x,n])=>esc(x.name)+(x.size?' ('+esc(x.size)+')':'')+' × '+n).join(', ')}</p><form id="issue"><div class="field"><label>Точка / мероприятие</label><select name="place" required><option value="">Выберите точку</option>${points.map(p=>`<option value="${esc(p)}">${esc(p)}</option>`).join('')}<option value="__new">＋ Добавить новую точку…</option><option value="__station">Стационар</option></select></div><div class="field" id="newPointField" style="display:none"><label>Название точки</label><input name="newPlace" placeholder="Введите название" maxlength="120" disabled></div><div class="field" id="stationPointField" style="display:none"><label>Где находится стационар</label><input name="stationPlace" placeholder="Например: Астана, театр" maxlength="120" disabled></div><div class="field"><label>Кто оформляет</label><input name="person" placeholder="Имя сотрудника" required maxlength="80" value="${esc(lastPerson)}"></div><div class="foot"><button type="button" class="action" id="cancel">Назад</button><button class="action primary" id="issueSave">Подтвердить →</button></div></form>`);
+  show(`<button class="x" id="close">×</button><h2>${addTarget?'Довоз на точку':'Шаг 2 · выберите точку'}</h2><p>Выбрано ${picked.length} ${plural(picked.length,'позиция','позиции','позиций')}: ${picked.map(([x,n])=>esc(x.name)+(x.size?' ('+esc(x.size)+')':'')+' × '+n).join(', ')}</p><form id="issue"><div class="field"><label>Точка / мероприятие</label><select name="place" required><option value="">Выберите точку</option>${trips.size?`<optgroup label="Довезти на текущий выезд">${[...trips].map(([k,t])=>opt('trip:'+k,t.place+(t.person?' · '+t.person:''))).join('')}</optgroup>`:''}<optgroup label="Новый выезд">${points.map(p=>opt(p,p)).join('')}<option value="__new">＋ Добавить новую точку…</option></optgroup><optgroup label="Стационар"><option value="__station">＋ Новая стационарная точка…</option>${stations.map(p=>opt('station:'+p,'Добавить на «'+p+'»')).join('')}</optgroup></select></div><div class="field" id="newPointField" style="display:none"><label>Название точки</label><input name="newPlace" placeholder="Введите название" maxlength="120" disabled></div><div class="field" id="stationPointField" style="display:none"><label>Где находится стационар</label><input name="stationPlace" placeholder="Например: Астана, театр" maxlength="120" disabled></div><div class="field"><label>Кто оформляет</label><input name="person" placeholder="Имя сотрудника" required maxlength="80" value="${esc(lastPerson)}"></div><div class="foot"><button type="button" class="action" id="cancel">Назад</button><button class="action primary" id="issueSave">Подтвердить →</button></div></form>`);
   let sel=document.querySelector('#issue select[name=place]'),newInput=document.querySelector('#issue input[name=newPlace]'),stationInput=document.querySelector('#issue input[name=stationPlace]');
   sel.onchange=()=>{let isNew=sel.value==='__new',isStation=sel.value==='__station';$('newPointField').style.display=isNew?'':'none';$('stationPointField').style.display=isStation?'':'none';newInput.disabled=!isNew;newInput.required=isNew;stationInput.disabled=!isStation;stationInput.required=isStation};
-  $('issue').onsubmit=async e=>{e.preventDefault();let d=Object.fromEntries(new FormData(e.target)),station=d.place==='__station',place=(station?d.stationPlace:(d.place==='__new'?d.newPlace:d.place)||'').trim(),person=(d.person||'').trim();
+  $('issue').onsubmit=async e=>{e.preventDefault();let d=Object.fromEntries(new FormData(e.target)),v=d.place||'',tripAdd=v.startsWith('trip:'),stAdd=v.startsWith('station:'),extra=tripAdd||stAdd,station=v==='__station'||stAdd,place=(tripAdd?(trips.get(v.slice(5))||{}).place||'':stAdd?v.slice(8):v==='__station'?d.stationPlace:(v==='__new'?d.newPlace:v)||'').trim(),person=(d.person||'').trim();
     if(!place)return toast('Выберите или укажите точку');if(!person)return toast('Укажите сотрудника');
     try{localStorage.setItem('sklad-person',person)}catch(err){}
-    let tripId=(station?'СТАЦ-':'ВЫЕЗД-')+Date.now()+'-'+Math.random().toString(36).slice(2,7);
+    let tripId=tripAdd?v.slice(5):(station?'СТАЦ-':'ВЫЕЗД-')+Date.now()+'-'+Math.random().toString(36).slice(2,7);
     $('issueSave').disabled=true;
     let ok=await commit(picked.map(([x])=>x.id),ctx=>{
       for(const [x0,n] of picked){let x=ctx.get(x0.id);if(!Number.isInteger(n)||n<1)fail('Проверьте выбранное количество');if(n>available(x))fail('На складе недостаточно «'+x.name+'» — доступно '+available(x));
-        let mv={id:uid(),type:station?'fixed':'out',tripId,place,qty:n,person,at:new Date().toISOString()};(station?x.fixed:x.moves).push(mv);ctx.log(x,station?'стационар':'выезд',n,place,person)}
+        let mv={id:uid(),type:station?'fixed':'out',tripId,place,qty:n,person,at:new Date().toISOString()};(station?x.fixed:x.moves).push(mv);ctx.log(x,extra?'довоз':station?'стационар':'выезд',n,place,person)}
       if(!station)ctx.addPoint(place);
-    },station?'Стационар оформлен':'Выезд оформлен');
+    },extra?'Довоз оформлен':station?'Стационар оформлен':'Выезд оформлен');
     if($('issueSave'))$('issueSave').disabled=false;
-    if(ok){drafts={};hide();screen=station?'Стационар':'На выезде';render()}};
+    if(ok){drafts={};addTarget=null;hide();screen=station?'Стационар':'На выезде';render()}};
 }
 
 /* ---------- backup / restore / history ---------- */
