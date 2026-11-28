@@ -1,0 +1,8 @@
+# Local-only files
+.claude/
+*.zip
+*.before-fixes.html
+__pycache__/
+# Internal docs (staff logins, project details) stay on this computer only
+PROJECT-BRIEF-RU.md
+SETUP-ONLINE-RU.md

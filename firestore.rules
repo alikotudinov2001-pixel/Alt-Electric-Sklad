@@ -1,0 +1,42 @@
+rules_version = '2';
+// Доступ: config/access.emails — все сотрудники, config/access.admins — администраторы.
+// Сотрудники: выдача, возвраты, неисправности, ремонт, стационар (меняют только moves/fixed позиций).
+// Администраторы: ещё и каталог (добавление, изменение, порядок), восстановление копии.
+service cloud.firestore {
+  match /databases/{database}/documents {
+    function access() {
+      return get(/databases/$(database)/documents/config/access).data;
+    }
+    function staff() {
+      return request.auth != null
+        && request.auth.token.email != null
+        && request.auth.token.email.lower() in access().emails;
+    }
+    function admin() {
+      return staff() && request.auth.token.email.lower() in access().get('admins', []);
+    }
+    function onlyChanged(keys) {
+      return request.resource.data.diff(resource.data).affectedKeys().hasOnly(keys);
+    }
+    // Список сотрудников меняет только владелец через консоль Firebase.
+    match /config/access {
+      allow read: if request.auth != null;
+      allow write: if false;
+    }
+    match /items/{itemId} {
+      allow read: if staff();
+      allow create, delete: if admin();
+      allow update: if admin() || (staff() && onlyChanged(['moves', 'fixed']));
+    }
+    match /meta/{docId} {
+      allow read: if staff();
+      allow create, delete: if admin();
+      allow update: if admin() || (staff() && onlyChanged(['points']));
+    }
+    // История только дополняется: записи нельзя изменить или удалить из приложения.
+    match /events/{eventId} {
+      allow read, create: if staff();
+      allow update, delete: if false;
+    }
+  }
+}

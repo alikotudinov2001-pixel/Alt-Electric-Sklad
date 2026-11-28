@@ -1,0 +1,26 @@
+import re, pathlib
+root = pathlib.Path(__file__).resolve().parent.parent
+head = (root/'src'/'head.html').read_text(encoding='utf-8')
+head = head.replace('<header class="top"><div class="brand"><div class="logo">С</div><div><b>Склад</b><small>Учёт оборудования</small></div></div></header>',
+ '<header class="top"><div class="brand"><div class="logo">С</div><div><b>Склад</b><small>Учёт оборудования</small></div></div><div class="userbox" id="userbox"></div></header>')
+head = re.sub(r'<div class="bottomnote">[^<]*</div>', '<div class="bottomnote" id="bottomnote"></div>', head)
+pwa = ('<meta name="robots" content="noindex,nofollow"><link rel="manifest" href="manifest.webmanifest"><link rel="apple-touch-icon" href="icon-180.png"><meta name="apple-mobile-web-app-capable" content="yes"><meta name="mobile-web-app-capable" content="yes">')
+extra = ('<style>.userbox{display:flex;align-items:center;gap:8px;font-size:12px;color:var(--muted)}.action.small{padding:6px 10px;font-size:12px}'
+ '.empty.warn{color:#a33;background:#fff1ef;border:1px solid #efc7c1;border-radius:10px;margin-bottom:10px}.where .r{background:#fdecea;color:#a33}'
+ '.setup{background:white;border:1px solid var(--line);border-radius:13px;padding:22px;display:grid;gap:10px;max-width:460px}.setup h2{margin:0}.setup p{margin:0;color:var(--muted)}'
+ '.login{position:fixed;inset:0;background:var(--bg);display:none;align-items:center;justify-content:center;padding:18px;z-index:20}.login.open{display:flex}'
+ '.err{color:#a33;font-size:13px;min-height:18px}@media(max-width:680px){.userbox .who{display:none}}</style>')
+login = ('<div class="login" id="login"><form class="modal" id="loginForm"><h2>Склад · вход</h2><p>Войдите под учётной записью сотрудника</p>'
+ '<div class="field"><label>Логин</label><input id="loginEmail" type="text" autocomplete="username" autocapitalize="none" autocorrect="off" spellcheck="false" placeholder="ваш логин" required></div>'
+ '<div class="field"><label>Пароль</label><input id="loginPass" type="password" autocomplete="current-password" required></div>'
+ '<div class="err" id="loginErr"></div><div class="foot"><button type="button" class="action" id="loginReset">Забыли пароль?</button>'
+ '<button class="action primary" id="loginBtn">Войти</button></div></form></div>')
+app = (root/'src'/'app.js').read_text(encoding='utf-8')
+NL = chr(10)
+body = extra + login + '<script>' + NL + app + NL + '</script></body></html>' + NL
+# Hosted version (GitHub Pages): PWA links + Firebase config -> shared cloud mode.
+web = head.replace('<title>', pwa + '<title>') + body.replace('<script>', '<script src="firebase-config.js"></script>' + NL + '<script>', 1)
+(root/'docs'/'index.html').write_text(web, encoding='utf-8')
+# Standalone single file: no external files, local mode (data only in this browser).
+(root/'sklad-inventory-app.html').write_text(head + body, encoding='utf-8')
+print('built docs/index.html', len(web), '+ sklad-inventory-app.html', len(head + body))
