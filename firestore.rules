@@ -33,6 +33,16 @@ service cloud.firestore {
       allow create, delete: if admin();
       allow update: if admin() || (staff() && onlyChanged(['points']));
     }
+    // Устройства для пуш-напоминаний: сотрудник записывает только свой токен, читать список нельзя.
+    match /pushTokens/{tokenId} {
+      allow create, update: if staff() && request.resource.data.email == request.auth.token.email.lower();
+      allow delete: if staff() && resource.data.email == request.auth.token.email.lower();
+      allow read: if false;
+    }
+    // Служебные отметки напоминальщика (пишет только сервер).
+    match /notified/{tripId} {
+      allow read, write: if false;
+    }
     // История только дополняется: записи нельзя изменить или удалить из приложения.
     match /events/{eventId} {
       allow read, create: if staff();
