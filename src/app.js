@@ -188,7 +188,7 @@ function hideLogin(){$('login').classList.remove('open');$('loginPass').value=''
 let screen='Склад',opened=new Set(),drafts={},addTarget=null;
 // Довоз: дополнительная выдача на уже оформленный выезд (тот же tripId) или стационарную точку.
 function startAdd(t){addTarget=t;drafts={};screen='Склад';$('search').value='';render();window.scrollTo(0,0);toast('Выберите, что довезти на «'+t.place+'»')}
-const SUBTITLES={'Склад':'Свободное оборудование по категориям','На выезде':'Выдано на мероприятия · можно оформить возврат','Стационар':'Оборудование, закреплённое за точками','Ремонт':'Оборудование с неисправностями · учёт до ремонта'};
+const SUBTITLES={'Склад':'','На выезде':'Выдано на мероприятия · можно оформить возврат','Стационар':'Оборудование, закреплённое за точками','Ремонт':'Оборудование с неисправностями · учёт до ремонта'};
 function renderChrome(){
   let cloud=store.mode==='cloud';
   $('userbox').innerHTML=cloud&&store.user?'<span class="who">'+esc(loginName(store.user.email))+(store.isAdmin?' · админ':'')+'</span><button class="action small" id="logout">Выйти</button>':'';
@@ -207,7 +207,7 @@ function render(){
   if(cloud&&!db.items.length){renderSetup();return}
   let items=db.items,outPointSet=new Set(items.flatMap(x=>moveRows(x,'out').map(m=>m.tripId||m.id))),pointSet=new Set(items.flatMap(x=>x.fixed.map(p=>p.place))),stock=items.reduce((a,x)=>a+available(x),0);
   $('sumStock').textContent=stock;$('sumOut').textContent=outPointSet.size;$('sumFixed').textContent=pointSet.size;
-  $('title').textContent=screen;$('subtitle').textContent=SUBTITLES[screen];$('add').style.display=screen==='Склад'&&store.isAdmin?'':'none';
+  $('title').textContent=screen;$('subtitle').textContent=SUBTITLES[screen];$('subtitle').style.display=SUBTITLES[screen]?'':'none';$('add').style.display=screen==='Склад'&&store.isAdmin?'':'none';
   let nav=[['Склад',stock],['На выезде',outPointSet.size],['Стационар',pointSet.size],['Ремонт',items.reduce((n,x)=>n+badQty(x),0)]];
   $('nav').innerHTML=nav.map(([s,n])=>`<button data-screen="${s}" class="${screen===s?'active':''}">${s}<em>${n}</em></button>`).join('');
   document.querySelectorAll('[data-screen]').forEach(b=>b.onclick=()=>{screen=b.dataset.screen;render()});
