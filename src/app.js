@@ -393,6 +393,13 @@ $('search').oninput=render;
 function showHistory(events){show(`<button class="x" id="close">×</button><h2>История</h2><p>Выдачи, возвраты и изменения${events.length>=200?' · последние 200 записей':''}</p>${events.length?events.slice(0,200).map(e=>`<div class="outrow"><span><b>${esc(e.name)}</b><div class="desc">${esc(e.action)}${e.place?' · '+esc(e.place):''} · ${esc(e.qty)} · ${esc(fmtTime(e))}${e.person?' · оформил: '+esc(e.person):''}${e.by&&loginName(e.by).toLowerCase()!==String(e.person||'').toLowerCase()?' · '+esc(loginName(e.by)):''}${e.note?' · '+esc(e.note):''}</div></span></div>`).join(''):'<div class="empty">Записей пока нет</div>'}<div class="foot"><button class="action" id="cancel">Закрыть</button></div>`)}
 $('history').onclick=async()=>{if(store.mode!=='cloud')return showHistory(db.events);show('<div class="empty">Загрузка истории…</div>');try{showHistory(await store.cloud.loadEvents())}catch(err){console.error(err);hide();toast(errText(err))}};
 
+/* ---------- theme ---------- */
+const SUN='<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><circle cx="12" cy="12" r="4.5"/><path d="M12 2v2.5M12 19.5V22M4.2 4.2l1.8 1.8M18 18l1.8 1.8M2 12h2.5M19.5 12H22M4.2 19.8 6 18M18 6l1.8-1.8"/></svg>';
+const MOON='<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linejoin="round"><path d="M20.5 14.5A8.5 8.5 0 0 1 9.5 3.5a8.5 8.5 0 1 0 11 11Z"/></svg>';
+function applyTheme(t){document.documentElement.setAttribute('data-theme',t);$('themeBtn').innerHTML=t==='dark'?SUN:MOON;$('themeBtn').title=t==='dark'?'Светлая тема':'Тёмная тема';let m=document.querySelector('meta[name=theme-color]');if(m)m.content=t==='dark'?'#0e1210':'#f3f5f2'}
+applyTheme(document.documentElement.getAttribute('data-theme')==='dark'?'dark':'light');
+$('themeBtn').onclick=()=>{let t=document.documentElement.getAttribute('data-theme')==='dark'?'light':'dark';applyTheme(t);try{localStorage.setItem('sklad-theme',t)}catch(err){}};
+
 /* ---------- start ---------- */
 const cfg=window.FIREBASE_CONFIG;
 if(cfg&&cfg.apiKey&&!/ВСТАВЬТЕ/.test(cfg.apiKey)){
