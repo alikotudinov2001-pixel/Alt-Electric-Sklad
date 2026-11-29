@@ -26,7 +26,7 @@ service cloud.firestore {
     match /items/{itemId} {
       allow read: if staff();
       allow create, delete: if admin();
-      allow update: if admin() || (staff() && onlyChanged(['moves', 'fixed']));
+      allow update: if admin() || (staff() && onlyChanged(['moves', 'fixed', 'checks']));
     }
     match /meta/{docId} {
       allow read: if staff();

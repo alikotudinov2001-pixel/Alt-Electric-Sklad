@@ -117,6 +117,7 @@ function loadLocal(){
   if(!d.movementModelV1){try{localStorage.setItem(MIGR_KEY,JSON.stringify(d))}catch(err){}d.items.forEach(x=>{x.moves=Array.isArray(x.moves)?x.moves:[];if(x.out>0)x.moves.push({id:'legacy-out-'+x.id,type:'out',tripId:x.tripId||'legacy-'+(x.outPlace||'unknown'),place:x.outPlace||'Место не указано',qty:+x.out,person:x.person||'',at:new Date().toISOString()});x.fixed=(x.fixed||[]).filter(f=>f.qty>0).map((f,i)=>({...f,id:f.id||'legacy-fixed-'+x.id+'-'+i,type:'fixed'}));if(x.bad>0)x.moves.push({id:'legacy-repair-'+x.id,type:'repair',place:x.faultPlace||'Место не указано',qty:+x.bad,person:x._tripPerson||'',note:x.faultNote||'',at:new Date().toISOString()});['out','outPlace','tripId','person','bad','faultPlace','faultNote','_tripPerson'].forEach(k=>delete x[k])});d.movementModelV1=true}
   d.items.forEach(normalizeItem);dedupeMoveIds(d.items);
   d.points=Array.isArray(d.points)?d.points:[];d.venues=Array.isArray(d.venues)?d.venues:[];
+  if(window.SKLAD_TEST&&!d.demoChecks){let ago=n=>new Date(Date.now()-n*864e5).toISOString().slice(0,10);if(d.items[0])d.items[0].checks=[{id:'c-demo1',date:ago(240),kind:'Замер изоляции',ok:true,note:'пример',by:'Алик'}];if(d.items[1])d.items[1].checks=[{id:'c-demo2',date:ago(170),kind:'Осмотр',ok:true,note:'пример',by:'Алик'}];if(d.items[2])d.items[2].checks=[{id:'c-demo3',date:ago(30),kind:'Проверка УЗО',ok:true,note:'пример',by:'Алик'}];d.demoChecks=true}
   if(window.SKLAD_TEST&&!d.demoVenues){d.venues.push({id:'v-demo1',name:'Rixos Almaty (пример)',address:'Алматы, пр. Сейфуллина, 506/99',connection:'Щит 400А в техпомещении, кулачки',distance:60,kappas:12,note:'Заезд со двора, ключ у охраны'},{id:'v-demo2',name:'Алматы Театр (пример)',address:'Алматы, ул. Кабанбай батыра',connection:'CEE 125А за сценой',distance:35,kappas:8,note:''});d.demoVenues=true}d.manualOrder=d.manualOrder&&typeof d.manualOrder==='object'?d.manualOrder:{};
   return d;
 }
@@ -161,6 +162,7 @@ async function initCloud(cfg){
     async saveVenue(v){await fs.setDoc(fs.doc(fdb,'venues',v.id),clone(v))},
     async deleteVenue(id){await fs.deleteDoc(fs.doc(fdb,'venues',id))},
     async loadItemEvents(id){let s=await fs.getDocs(fs.query(eventsCol,fs.where('itemId','==',id),fs.limit(60)));return s.docs.map(d=>{let e=d.data({serverTimestamps:'estimate'});return {...e,ts:e.ts&&e.ts.toMillis?e.ts.toMillis():(e.clientTs||0)}}).sort((a,b)=>b.ts-a.ts)},
+    async loadEventsSince(ms){let s=await fs.getDocs(fs.query(eventsCol,fs.where('ts','>=',fs.Timestamp.fromMillis(ms)),fs.orderBy('ts','desc'),fs.limit(3000)));return s.docs.map(d=>{let e=d.data({serverTimestamps:'estimate'});return {...e,ts:e.ts&&e.ts.toMillis?e.ts.toMillis():(e.clientTs||0)}})},
     async loadEvents(){let s=await fs.getDocs(fs.query(eventsCol,fs.orderBy('ts','desc'),fs.limit(200)));return s.docs.map(d=>{let e=d.data({serverTimestamps:'estimate'});return {...e,ts:e.ts&&e.ts.toMillis?e.ts.toMillis():(e.clientTs||0)}})},
     async commit(ids,fn){
       if(!navigator.onLine)fail('Нет интернета — операция не сохранена');
@@ -237,6 +239,7 @@ function renderChrome(){
   let cloud=store.mode==='cloud';
   $('userbox').innerHTML=cloud&&store.user?'<button class="themebtn'+(pushOn()?' on':'')+'" id="pushBtn" type="button" title="'+(pushOn()?'Уведомления включены':'Включить уведомления')+'">'+BELL+'</button>':'';
   $('menuUser').innerHTML=cloud&&store.user?'<div class="menuwho">'+esc(staffName(store.user.email))+(store.isAdmin?' · админ':'')+'</div><button class="action menuitem danger" id="logout" type="button">Выйти из аккаунта</button>':'';
+  if($('menuChecks')){let n=store.mode!=='cloud'||store.itemsLoaded?checksDueCount():0;$('menuChecks').innerHTML='Проверки и ТО'+(n?' <em class="menucnt">'+n+'</em>':'');$('moreBtn').classList.toggle('dot',n>0)}
   if($('pushBtn'))$('pushBtn').onclick=()=>pushOn()?toast('Уведомления на этом устройстве включены'):enableNotifications();
   if($('logout'))$('logout').onclick=()=>{if(confirm('Выйти из аккаунта на этом устройстве?'))store.cloud.signOut()};
   $('bottomnote').textContent=cloud?'Данные общие для всех сотрудников и обновляются автоматически.':'Данные хранятся только в этом браузере. Для общей работы откройте облачную версию приложения.';
@@ -285,6 +288,7 @@ function row(x){
   x.fixed.forEach(f=>place.push('<span class="b f">'+esc(f.place)+' · '+f.qty+'</span>'));
   if(bad)place.push('<span class="b r">'+bad+' неисправно</span>');
   if(!place.length)place.push('<span class="home">На складе</span>');
+  let cb=checkBadge(x);if(cb)place.push(cb);
   let description='';
   if(x.cat==='32ые кабеля'&&sizeText)description=/^\d+(?:[.,]\d+)?$/.test(sizeText)?sizeText+' метров':sizeText;
   else if(x.cat==='Водные кабеля'&&sizeText){let m=sizeText.match(/^(\d+(?:[.,]\d+)?)\s*(?:м|метров)?$/i);description=m?m[1]+'м':sizeText.trim()}
@@ -365,23 +369,29 @@ const venueById=id=>(db.venues||[]).find(v=>v.id===id);
 const venueFor=moves=>{let id=(moves.find(m=>m.venueId)||{}).venueId;return (id&&venueById(id))||(db.venues||[]).find(v=>v.name===(moves[0]||{}).place)||null};
 const venueLine=v=>[v.address?esc(v.address):'',venueConns(v).map(c=>esc(c.text||'подключение')+(c.distance?' — '+esc(distText(c.distance)):'')).join('; '),v.kappas!==''&&v.kappas!=null?'капп: '+esc(v.kappas):''].filter(Boolean).join(' · ');
 function renderVenues(q){
-  let list=[...(db.venues||[])].filter(v=>[v.name,v.address,venueConns(v).map(c=>c.text+' '+c.distance).join(' '),v.note].join(' ').toLowerCase().includes(q)).sort((a,b)=>String(a.name).localeCompare(String(b.name),'ru'));
+  let list=[...(db.venues||[])].filter(v=>[v.name,v.address,venueConns(v).map(c=>c.text+' '+c.distance).join(' '),v.note,venueContacts(v).map(c=>c.name+' '+c.phone).join(' ')].join(' ').toLowerCase().includes(q)).sort((a,b)=>String(a.name).localeCompare(String(b.name),'ru'));
   let active=new Map;db.items.forEach(x=>moveRows(x,'out').forEach(m=>{let v=m.venueId||((db.venues||[]).find(z=>z.name===m.place)||{}).id;if(v){if(!active.has(v))active.set(v,new Set);active.get(v).add(m.tripId||m.id)}}));
   $('content').innerHTML=list.length?list.map(v=>{let cs=venueConns(v);return '<section class="outcard venue"><div class="vhead"><div><div class="outtitle">'+esc(v.name)+'</div>'+(v.address?'<div class="outmeta">'+esc(v.address)+'</div>':'')+'</div><button class="action" data-venue-edit="'+esc(v.id)+'">Изменить</button></div>'
-    +'<div class="vconns"><div class="vlabel">Подключения</div>'+(cs.length?cs.map(c=>'<div class="vconn"><span>'+esc(c.text||'—')+'</span><b>'+esc(distText(c.distance)||'')+'</b></div>').join(''):'<div class="vconn"><span>—</span></div>')+'</div>'
+    +'<div class="vconns"><div class="vlabel">Подключения</div>'+(cs.length?cs.map(c=>'<div class="vconn"><span>'+esc(c.text||'—')+'</span><span class="vcr"><b>'+esc(distText(c.distance)||'')+'</b><button type="button" class="calcbtn" data-calc-len="'+esc(firstLen(c.distance))+'" data-calc-title="'+esc(v.name+(c.text?' · '+c.text:''))+'" aria-label="Рассчитать кабель">⚡</button></span></div>').join(''):'<div class="vconn"><span>—</span></div>')+'</div>'
     +'<div class="vgrid one"><div><span>Капп нужно</span><b>'+(v.kappas===''||v.kappas==null?'—':esc(v.kappas))+'</b></div></div>'
+    +(venueContacts(v).length?'<div class="vconns"><div class="vlabel">Контакты</div>'+venueContacts(v).map(contactHtml).join('')+'</div>':'')
     +(v.note?'<div class="vnote">'+esc(v.note)+'</div>':'')+'<div class="vfoot">'+(v.address?'<a href="https://2gis.kz/search/'+encodeURIComponent(v.address)+'" target="_blank" rel="noopener">Открыть в 2ГИС</a>':'<span></span>')+(active.get(v.id)?'<span class="vbusy">Сейчас здесь выезд: '+active.get(v.id).size+'</span>':'')+'</div></section>'}).join(''):'<div class="empty">'+(q?'Точка не найдена':'Точек пока нет. Нажмите «＋ Новая точка», чтобы добавить площадку с адресом и подключениями.')+'</div>';
   document.querySelectorAll('[data-venue-edit]').forEach(b=>b.onclick=()=>venueModal(b.dataset.venueEdit));
+  document.querySelectorAll('[data-calc-len]').forEach(b=>b.onclick=()=>calcModal({len:b.dataset.calcLen,title:b.dataset.calcTitle}));
 }
 function venueModal(id){
   let v=id?venueById(id):null,cs=v?venueConns(v):[];if(!cs.length)cs=[{text:'',distance:''}];
+  let ct=v?venueContacts(v):[];if(!ct.length)ct=[{name:'',phone:''}];
+  let ctRow=c=>'<div class="connrow ctrow"><input class="ctName" maxlength="120" placeholder="Кто: технарь площадки Ержан" value="'+esc(c.name)+'"><input class="ctPhone" type="tel" inputmode="tel" maxlength="40" placeholder="Телефон, напр. +7 701 123 45 67" value="'+esc(c.phone)+'"><button type="button" class="connDel" aria-label="Убрать контакт">×</button></div>';
   let connRow=c=>'<div class="connrow"><input class="connText" maxlength="200" placeholder="Например: сцена, ГРЩ — наконечники" value="'+esc(c.text)+'"><input class="connDist" maxlength="60" placeholder="Расстояние, напр. 40–80 м" value="'+esc(c.distance)+'"><button type="button" class="connDel" aria-label="Убрать подключение">×</button></div>';
-  show('<button class="x" id="close">×</button><h2>'+(v?'Изменить точку':'Новая точка')+'</h2><p>Площадка, куда часто ездим: её можно будет выбрать при оформлении выезда.</p><form id="venueForm"><div class="field"><label>Название</label><input name="name" required maxlength="120" value="'+esc(v?.name||'')+'" placeholder="Например: Rixos Almaty"></div><div class="field"><label>Адрес</label><input name="address" maxlength="200" value="'+esc(v?.address||'')+'" placeholder="Город, улица, дом"></div><div class="field"><label>Подключения</label><div id="connList">'+cs.map(connRow).join('')+'</div><button type="button" class="action small" id="connAdd">＋ Добавить подключение</button></div><div class="field"><label>Сколько капп нужно</label><input name="kappas" maxlength="60" value="'+esc(v?.kappas??'')+'" placeholder="Например: 20 или 16–20"></div><div class="field"><label>Описание</label><textarea name="note" rows="3" maxlength="1000" placeholder="Заезд, где ключи, особенности площадки">'+esc(v?.note||'')+'</textarea></div><div class="foot">'+(v&&store.isAdmin?'<button class="action danger" type="button" id="venueDel">Удалить</button>':'')+'<button class="action" type="button" id="cancel">Отмена</button><button class="action primary" id="venueSave">Сохранить</button></div></form>');
-  let bindDel=()=>document.querySelectorAll('.connDel').forEach(b=>b.onclick=()=>{let rows=document.querySelectorAll('.connrow');if(rows.length>1)b.closest('.connrow').remove();else{b.closest('.connrow').querySelectorAll('input').forEach(i=>i.value='')}});
+  show('<button class="x" id="close">×</button><h2>'+(v?'Изменить точку':'Новая точка')+'</h2><p>Площадка, куда часто ездим: её можно будет выбрать при оформлении выезда.</p><form id="venueForm"><div class="field"><label>Название</label><input name="name" required maxlength="120" value="'+esc(v?.name||'')+'" placeholder="Например: Rixos Almaty"></div><div class="field"><label>Адрес</label><input name="address" maxlength="200" value="'+esc(v?.address||'')+'" placeholder="Город, улица, дом"></div><div class="field"><label>Подключения</label><div id="connList">'+cs.map(connRow).join('')+'</div><button type="button" class="action small" id="connAdd">＋ Добавить подключение</button></div><div class="field"><label>Контакты на площадке</label><div id="ctList">'+ct.map(ctRow).join('')+'</div><button type="button" class="action small" id="ctAdd">＋ Добавить контакт</button></div><div class="field"><label>Сколько капп нужно</label><input name="kappas" maxlength="60" value="'+esc(v?.kappas??'')+'" placeholder="Например: 20 или 16–20"></div><div class="field"><label>Описание</label><textarea name="note" rows="3" maxlength="1000" placeholder="Заезд, где ключи, особенности площадки">'+esc(v?.note||'')+'</textarea></div><div class="foot">'+(v&&store.isAdmin?'<button class="action danger" type="button" id="venueDel">Удалить</button>':'')+'<button class="action" type="button" id="cancel">Отмена</button><button class="action primary" id="venueSave">Сохранить</button></div></form>');
+  let bindDel=()=>document.querySelectorAll('.connDel').forEach(b=>b.onclick=()=>{let box=b.closest('#ctList,#connList'),rows=box.querySelectorAll('.connrow');if(rows.length>1)b.closest('.connrow').remove();else{b.closest('.connrow').querySelectorAll('input').forEach(i=>i.value='')}});
   bindDel();$('connAdd').onclick=()=>{$('connList').insertAdjacentHTML('beforeend',connRow({text:'',distance:''}));bindDel();let rows=document.querySelectorAll('.connText');rows[rows.length-1].focus()};
+  $('ctAdd').onclick=()=>{$('ctList').insertAdjacentHTML('beforeend',ctRow({name:'',phone:''}));bindDel();let rows=document.querySelectorAll('.ctName');rows[rows.length-1].focus()};
   $('venueForm').onsubmit=async e=>{e.preventDefault();let d=Object.fromEntries(new FormData(e.target)),name=d.name.trim();if(!name)return toast('Укажите название');
-    let connections=[...document.querySelectorAll('.connrow')].map(r=>({text:r.querySelector('.connText').value.trim(),distance:r.querySelector('.connDist').value.trim()})).filter(c=>c.text||c.distance);
-    let nv={id:v?.id||'v-'+Date.now().toString(36)+'-'+Math.random().toString(36).slice(2,7),name,address:d.address.trim(),connections,kappas:d.kappas.trim(),note:d.note.trim(),updatedBy:store.user?staffName(store.user.email):'',updatedAt:new Date().toISOString()};
+    let connections=[...document.querySelectorAll('#connList .connrow')].map(r=>({text:r.querySelector('.connText').value.trim(),distance:r.querySelector('.connDist').value.trim()})).filter(c=>c.text||c.distance);
+    let contacts=[...document.querySelectorAll('#ctList .connrow')].map(r=>({name:r.querySelector('.ctName').value.trim(),phone:r.querySelector('.ctPhone').value.trim()})).filter(c=>c.name||c.phone);
+    let nv={id:v?.id||'v-'+Date.now().toString(36)+'-'+Math.random().toString(36).slice(2,7),name,address:d.address.trim(),connections,contacts,kappas:d.kappas.trim(),note:d.note.trim(),updatedBy:store.user?staffName(store.user.email):'',updatedAt:new Date().toISOString()};
     $('venueSave').disabled=true;try{await api().saveVenue(nv);hide();toast('Точка сохранена')}catch(err){console.error(err);toast(errText(err))}finally{if($('venueSave'))$('venueSave').disabled=false}};
   if($('venueDel'))$('venueDel').onclick=async()=>{if(!confirm('Удалить точку «'+v.name+'»? Выезды на неё останутся.'))return;try{await api().deleteVenue(v.id);hide();toast('Точка удалена')}catch(err){console.error(err);toast(errText(err))}};
 }
@@ -397,7 +407,8 @@ async function itemInfo(id){
     +sec('На выезде',outs.map(m=>line(m.place||'—',m.qty,[m.person?'оформил: '+esc(m.person):'',m.at?'с '+fmtDay(m.at):'',m.teardownAt?'демонтаж '+esc(fmtDT(m.teardownAt)):''].filter(Boolean).join(' · ')+(isOverdue(m.teardownAt)?' · <span class="latetxt">просрочено</span>':''))).join(''))
     +sec('Стационар',x.fixed.map(m=>line(m.place||'—',m.qty,[m.person?'оформил: '+esc(m.person):'',m.at?'с '+fmtDay(m.at):''].filter(Boolean).join(' · '))).join(''))
     +sec('В ремонте',reps.map(m=>line(m.place||'—',m.qty,[m.note?esc(m.note):'',m.at?'с '+fmtDay(m.at):''].filter(Boolean).join(' · '))).join(''));
-  show('<button class="x" id="close">×</button><h2>'+esc(x.name)+'</h2><p>'+(x.size?esc(x.size)+' · ':'')+'всего '+x.qty+' '+esc(x.unit)+', на складе '+avail+(x.note?'<br>'+esc(x.note):'')+'</p>'+body+'<div class="infosec"><div class="infoh">История</div><div id="itemHist"><div class="hint">Загрузка…</div></div></div><div class="foot"><button class="action" id="cancel">Закрыть</button></div>');
+  show('<button class="x" id="close">×</button><h2>'+esc(x.name)+'</h2><p>'+(x.size?esc(x.size)+' · ':'')+'всего '+x.qty+' '+esc(x.unit)+', на складе '+avail+(x.note?'<br>'+esc(x.note):'')+'</p>'+body+checksSection(x)+'<div class="infosec"><div class="infoh">История</div><div id="itemHist"><div class="hint">Загрузка…</div></div></div><div class="foot"><button class="action" id="cancel">Закрыть</button></div>');
+  if($('checkAdd'))$('checkAdd').onclick=()=>checkModal(id);
   let evs;try{evs=store.mode==='cloud'?await store.cloud.loadItemEvents(id):db.events.filter(e=>e.itemId===id||(!e.itemId&&e.name===x.name)).slice(0,60)}catch(err){console.error(err);evs=null}
   let el=$('itemHist');if(!el)return;
   el.innerHTML=evs===null?'<div class="hint">Не удалось загрузить историю</div>':evs.length?evs.map(e=>'<div class="histrow"><b>'+esc(e.action)+'</b> · '+esc(e.qty)+(e.place?' · '+esc(e.place):'')+'<small>'+esc(fmtTime(e))+(e.person?' · '+esc(e.person):'')+(e.note?' · '+esc(e.note):'')+'</small></div>').join(''):'<div class="hint">Записей пока нет</div>';
@@ -463,15 +474,131 @@ function draftChange(id,by){let x=db.items.find(a=>a.id===id);if(!x)return;let w
 function itemModal(id){
   if(adminOnly())return;
   let x=id?db.items.find(a=>a.id===id):null,committed=x?committedQty(x):0,cats=[...new Set([...CAT_ORDER,...db.items.map(i=>i.cat)])],curCat=x?.cat||(opened.size===1?[...opened][0]:cats[0]);
-  show(`<button class="x" id="close">×</button><h2>${x?'Изменить позицию':'Новая позиция'}</h2><p>Количество нельзя уменьшить ниже уже выданного, стационарного и неисправного оборудования (${committed} ${esc(x?.unit||'шт')} занято).</p><form id="form"><div class="field"><label>Название</label><input name="name" required maxlength="120" value="${esc(x?.name||'')}"></div><div class="grid"><div class="field"><label>Категория</label><select id="catSelect">${cats.map(c=>`<option value="${esc(c)}" ${c===curCat?'selected':''}>${esc(c)}</option>`).join('')}<option value="__new">＋ Новая категория…</option></select><input name="cat" id="catNew" maxlength="80" placeholder="Название категории" style="display:none;margin-top:6px"></div><div class="field"><label>Метраж / номер / описание</label><input name="size" maxlength="120" value="${esc(x?.size||'')}"></div></div><div class="grid"><div class="field"><label>Общее количество</label><input name="qty" type="number" inputmode="numeric" min="${committed}" step="1" required value="${x?.qty??1}"></div><div class="field"><label>Единица учёта</label><select name="unit">${['шт','компл','м'].map(u=>`<option ${x?.unit===u?'selected':''}>${u}</option>`).join('')}</select></div></div><div class="field"><label>Примечание</label><input name="note" maxlength="500" value="${esc(x?.note||'')}"></div><div class="foot"><button class="action" type="button" id="cancel">Отмена</button><button class="action primary" id="itemSave">Сохранить</button></div></form>`);
+  show(`<button class="x" id="close">×</button><h2>${x?'Изменить позицию':'Новая позиция'}</h2><p>Количество нельзя уменьшить ниже уже выданного, стационарного и неисправного оборудования (${committed} ${esc(x?.unit||'шт')} занято).</p><form id="form"><div class="field"><label>Название</label><input name="name" required maxlength="120" value="${esc(x?.name||'')}"></div><div class="grid"><div class="field"><label>Категория</label><select id="catSelect">${cats.map(c=>`<option value="${esc(c)}" ${c===curCat?'selected':''}>${esc(c)}</option>`).join('')}<option value="__new">＋ Новая категория…</option></select><input name="cat" id="catNew" maxlength="80" placeholder="Название категории" style="display:none;margin-top:6px"></div><div class="field"><label>Метраж / номер / описание</label><input name="size" maxlength="120" value="${esc(x?.size||'')}"></div></div><div class="grid"><div class="field"><label>Общее количество</label><input name="qty" type="number" inputmode="numeric" min="${committed}" step="1" required value="${x?.qty??1}"></div><div class="field"><label>Единица учёта</label><select name="unit">${['шт','компл','м'].map(u=>`<option ${x?.unit===u?'selected':''}>${u}</option>`).join('')}</select></div></div><div class="field"><label>Примечание</label><input name="note" maxlength="500" value="${esc(x?.note||'')}"></div><div class="field"><label>Проверка и ТО</label><select name="checkEvery">${[[3,'раз в 3 месяца'],[6,'раз в 6 месяцев'],[12,'раз в год'],[0,'не требуется']].map(([v,l])=>`<option value="${v}" ${(x?checkEvery(x):CHECK_DEFAULT)===v?'selected':''}>${l}</option>`).join('')}</select></div><div class="foot"><button class="action" type="button" id="cancel">Отмена</button><button class="action primary" id="itemSave">Сохранить</button></div></form>`);
   let catSel=$('catSelect'),catNew=$('catNew');
   catSel.onchange=()=>{let isNew=catSel.value==='__new';catNew.style.display=isNew?'':'none';catNew.required=isNew;if(isNew)catNew.focus()};
   $('form').onsubmit=async e=>{e.preventDefault();let d=Object.fromEntries(new FormData(e.target)),cat=(catSel.value==='__new'?d.cat||'':catSel.value).trim(),name=d.name.trim(),qty=Number(d.qty);
     if(!name||!cat||!Number.isInteger(qty)||qty<0)return toast('Проверьте название, категорию и количество');
-    let itemId=x?x.id:newItemId(),fields={name,cat,size:d.size.trim(),qty,unit:d.unit,note:d.note.trim()};
+    let itemId=x?x.id:newItemId(),fields={name,cat,size:d.size.trim(),qty,unit:d.unit,note:d.note.trim(),checkEvery:+d.checkEvery};
     $('itemSave').disabled=true;
     let ok=await commit([itemId],ctx=>{let it;if(x){it=ctx.get(itemId);let min=committedQty(it);if(qty<min)fail('Количество не может быть меньше '+min+' — столько уже занято');Object.assign(it,fields)}else{it=normalizeItem({id:itemId,...fields,moves:[],fixed:[]});ctx.put(it)}ctx.log(it,x?'позиция изменена':'новая позиция',qty,'','')},'Изменения сохранены');
     if($('itemSave'))$('itemSave').disabled=false;if(ok)hide()};
+}
+
+/* ---------- проверки и ТО ---------- */
+// x.checks: [{id,date:'YYYY-MM-DD',kind,ok,note,by}], новые сверху. x.checkEvery: раз в сколько месяцев (по умолчанию 6, 0 — не нужно).
+// Поле checks не добавляем всем позициям заранее: сотрудники могут менять его только после обновления правил базы.
+const CHECK_KINDS=['Осмотр','Замер изоляции','Проверка УЗО','Проверка заземления','Другое'];
+const CHECK_DEFAULT=6,DAY=864e5;
+const checksOf=x=>Array.isArray(x.checks)?x.checks:[];
+const checkEvery=x=>x.checkEvery==null||x.checkEvery===''?CHECK_DEFAULT:+x.checkEvery;
+const todayISO=()=>{let d=new Date();return new Date(d-d.getTimezoneOffset()*6e4).toISOString().slice(0,10)};
+const fmtDate=s=>{let m=String(s||'').match(/^(\d{4})-(\d\d)-(\d\d)/);return m?m[3]+'.'+m[2]+'.'+m[1]:''};
+function checkState(x){
+  let months=checkEvery(x);if(!months)return {state:'off'};
+  let last=checksOf(x).map(c=>c.date).filter(Boolean).sort().pop();if(!last)return {state:'never'};
+  let due=new Date(last+'T00:00:00');due.setMonth(due.getMonth()+months);let left=Math.ceil((due-Date.now())/DAY);
+  return {state:left<0?'overdue':left<=30?'soon':'ok',last,due,left};
+}
+function checkBadge(x){let s=checkState(x);return s.state==='overdue'?'<span class="b r">ТО просрочено</span>':s.state==='soon'?'<span class="b">ТО через '+s.left+' дн.</span>':''}
+function checksSection(x){
+  let s=checkState(x),cs=checksOf(x),line;
+  if(s.state==='off')line='Проверка не требуется';
+  else if(s.state==='never')line='Ещё не проверялось · проверять раз в '+checkEvery(x)+' мес.';
+  else line='Следующая до <b>'+s.due.toLocaleDateString('ru-RU')+'</b>'+(s.state==='overdue'?' · <span class="latetxt">просрочено на '+(-s.left)+' дн.</span>':s.state==='soon'?' · осталось '+s.left+' дн.':'');
+  return '<div class="infosec"><div class="infoh">Проверки и ТО</div><div class="hint" style="margin-bottom:6px">'+line+'</div>'
+    +cs.slice(0,5).map(c=>'<div class="histrow"><b>'+esc(c.kind)+'</b> · '+(c.ok?'исправно':'<span class="latetxt">есть замечания</span>')+'<small>'+fmtDate(c.date)+(c.by?' · '+esc(c.by):'')+(c.note?' · '+esc(c.note):'')+'</small></div>').join('')
+    +'<button class="action small" type="button" id="checkAdd" style="margin-top:8px">＋ Отметить проверку</button></div>';
+}
+function checkModal(id){
+  let x=db.items.find(a=>a.id===id);if(!x)return;
+  show('<button class="x" id="close">×</button><h2>Проверка</h2><p>'+esc(x.name)+(x.size?' · '+esc(x.size):'')+'</p><form id="checkForm"><div class="grid"><div class="field"><label>Дата</label><input type="date" name="date" required value="'+todayISO()+'" max="'+todayISO()+'"></div><div class="field"><label>Что проверяли</label><select name="kind">'+CHECK_KINDS.map(k=>'<option>'+k+'</option>').join('')+'</select></div></div><div class="field"><label>Результат</label><div class="seg"><label><input type="radio" name="ok" value="1" checked><span>Исправно</span></label><label><input type="radio" name="ok" value="0"><span>Есть замечания</span></label></div></div><div class="field"><label>Заметка</label><textarea name="note" rows="2" maxlength="300" placeholder="Например: изоляция 500 МОм, какой номер щита"></textarea></div><div class="foot"><button class="action" type="button" id="cancel">Назад</button><button class="action primary" id="checkSave">Сохранить</button></div></form>');
+  $('cancel').onclick=()=>itemInfo(id);
+  $('checkForm').onsubmit=async e=>{e.preventDefault();let d=Object.fromEntries(new FormData(e.target));if(!d.date)return toast('Укажите дату');let ok=d.ok==='1',by=actorName('');
+    $('checkSave').disabled=true;
+    let done=await commit([id],ctx=>{let it=ctx.get(id);it.checks=[{id:uid(),date:d.date,kind:d.kind,ok,note:d.note.trim(),by},...checksOf(it)].sort((a,b)=>String(b.date).localeCompare(String(a.date))).slice(0,30);ctx.log(it,'проверка: '+d.kind.toLowerCase(),0,'',by,(ok?'исправно':'есть замечания')+(d.note.trim()?' · '+d.note.trim():''))},'Проверка записана');
+    if($('checkSave'))$('checkSave').disabled=false;if(done)itemInfo(id)};
+}
+function checksOverview(){
+  let rows=db.items.map(x=>({x,s:checkState(x)})),pick=st=>rows.filter(r=>r.s.state===st);
+  let over=pick('overdue').sort((a,b)=>a.s.left-b.s.left),soon=pick('soon').sort((a,b)=>a.s.left-b.s.left),never=pick('never'),ok=pick('ok');
+  let li=(r,meta)=>'<div class="wherow tap" data-ci="'+r.x.id+'"><span><b>'+esc(r.x.name)+'</b><small>'+(r.x.size?esc(r.x.size)+' · ':'')+meta+'</small></span><span class="chev">›</span></div>';
+  let sec=(t,arr,f,cls)=>arr.length?'<div class="infosec"><div class="infoh '+(cls||'')+'">'+t+' · '+arr.length+'</div>'+arr.map(f).join('')+'</div>':'';
+  show('<button class="x" id="close">×</button><h2>Проверки и ТО</h2><p>По умолчанию каждую позицию проверяют раз в '+CHECK_DEFAULT+' месяцев. Нажмите на позицию, чтобы отметить проверку.</p>'
+    +(over.length||soon.length?'':'<div class="okbox">Просроченных проверок нет</div>')
+    +sec('Просрочено',over,r=>li(r,'<span class="latetxt">на '+(-r.s.left)+' дн.</span> · последняя '+fmtDate(r.s.last)),'latetxt')
+    +sec('В ближайшие 30 дней',soon,r=>li(r,'через '+r.s.left+' дн.'))
+    +sec('Проверено',ok,r=>li(r,'до '+r.s.due.toLocaleDateString('ru-RU')))
+    +(never.length?'<details class="infosec"><summary class="infoh">Ещё не проверялось · '+never.length+'</summary>'+never.map(r=>li(r,'нет записей')).join('')+'</details>':'')
+    +'<div class="foot"><button class="action" id="cancel">Закрыть</button></div>');
+  document.querySelectorAll('[data-ci]').forEach(el=>el.onclick=()=>itemInfo(+el.dataset.ci));
+}
+const checksDueCount=()=>db.items.filter(x=>checkState(x).state==='overdue').length;
+
+/* ---------- калькулятор электрика ---------- */
+// Допустимый длительный ток для медных жил с резиновой изоляцией (ориентировочно, ПУЭ табл. 1.3.5 и 1.3.4).
+const AMP_MULTI={1.5:20,2.5:28,4:36,6:45,10:60,16:80,25:105,35:130,50:160,70:200,95:245,120:295};
+const AMP_SINGLE={1.5:23,2.5:30,4:41,6:50,10:80,16:100,25:140,35:170,50:215,70:270,95:330,120:385,150:440,185:510,240:605};
+const RHO=0.021; // медь, Ом·мм²/м с учётом нагрева
+const firstLen=s=>{let n=String(s||'').replace(',','.').match(/\d+(?:\.\d+)?/g);return n?Math.max(...n.map(Number)):''};
+function calcModal(pre={}){
+  let st={by:'p',val:'',ph:3,len:pre.len||'',cab:'multi',cos:0.9};
+  try{Object.assign(st,JSON.parse(localStorage.getItem('sklad-calc')||'{}'))}catch(err){}
+  if(pre.len)st.len=pre.len;
+  let seg=(name,opts,cur)=>'<div class="seg">'+opts.map(([v,l])=>'<label><input type="radio" name="'+name+'" value="'+v+'"'+(String(cur)===String(v)?' checked':'')+'><span>'+l+'</span></label>').join('')+'</div>';
+  show('<button class="x" id="close">×</button><h2>Калькулятор</h2><p>'+(pre.title?esc(pre.title)+' · ':'')+'ток, сечение и падение напряжения</p><form id="calc" onsubmit="return false">'
+    +'<div class="field"><label>Что известно</label>'+seg('by',[['p','Мощность, кВт'],['i','Ток, А']],st.by)+'<input name="val" type="number" inputmode="decimal" step="any" min="0" placeholder="Например: 60" value="'+esc(st.val)+'" style="margin-top:8px"></div>'
+    +'<div class="field"><label>Сеть</label>'+seg('ph',[[3,'3 фазы · 380 В'],[1,'1 фаза · 220 В']],st.ph)+'</div>'
+    +'<div class="grid"><div class="field"><label>Длина линии, м</label><input name="len" type="number" inputmode="decimal" step="any" min="0" placeholder="Например: 50" value="'+esc(st.len)+'"></div><div class="field"><label>cos φ</label><input name="cos" type="number" inputmode="decimal" step="0.01" min="0.5" max="1" value="'+esc(st.cos)+'"></div></div>'
+    +'<div class="field"><label>Кабель</label>'+seg('cab',[['multi','Многожильный (КГ)'],['single','Одножильные']],st.cab)+'</div>'
+    +'<div id="calcOut" class="calcout"></div><div class="hint">Ориентировочный расчёт по ПУЭ для медного кабеля в резиновой изоляции, проложенного открыто. Падение напряжения считаем допустимым до 5%. Сверяйтесь с паспортом кабеля.</div>'
+    +'<div class="foot"><button class="action" type="button" id="cancel">Закрыть</button></div></form>');
+  let f=$('calc'),out=$('calcOut');
+  let upd=()=>{let d=Object.fromEntries(new FormData(f));Object.assign(st,d);try{localStorage.setItem('sklad-calc',JSON.stringify(st))}catch(err){}
+    let v=parseFloat(String(d.val).replace(',','.')),L=parseFloat(String(d.len).replace(',','.'))||0,ph=+d.ph,cos=Math.min(1,Math.max(.5,parseFloat(String(d.cos).replace(',','.'))||.9)),U=ph===3?380:220;
+    if(!(v>0)){out.innerHTML='<div class="hint">Введите '+(d.by==='p'?'мощность':'ток')+'</div>';return}
+    let I=d.by==='p'?v*1000/(ph===3?Math.sqrt(3)*U*cos:U*cos):v,P=d.by==='p'?v:(ph===3?Math.sqrt(3)*U*I*cos:U*I*cos)/1000;
+    let tbl=d.cab==='single'?AMP_SINGLE:AMP_MULTI,secs=Object.keys(tbl).map(Number).sort((a,b)=>a-b);
+    let du=S=>L?(ph===3?Math.sqrt(3)*I*L*RHO*cos/S:2*I*L*RHO*cos/S)/U*100:0;
+    let byI=secs.find(S=>tbl[S]>=I),best=secs.find(S=>tbl[S]>=I&&du(S)<=5);
+    let rows=secs.filter(S=>S>=(byI||secs[secs.length-1])/2.5).slice(0,6);
+    out.innerHTML='<div class="calcres"><div><span>Ток</span><b>'+I.toFixed(I<100?1:0)+' А</b></div><div><span>Мощность</span><b>'+P.toFixed(P<100?1:0)+' кВт</b></div><div class="'+(best?'good':'bad')+'"><span>Сечение</span><b>'+(best?best+' мм²':'—')+'</b></div></div>'
+      +(best?(byI&&best>byI?'<div class="hint">По току хватило бы '+byI+' мм², но на '+L+' м падение напряжения больше 5%, поэтому берём толще.</div>':''):'<div class="latewarn">'+(byI?'Падение напряжения больше 5% даже на '+secs[secs.length-1]+' мм². Нужна параллельная линия или короче трасса.':'Ток больше допустимого для '+secs[secs.length-1]+' мм². Нужны параллельные жилы.')+'</div>')
+      +'<table class="calctbl"><tr><th>Сечение</th><th>Допустимо</th><th>Падение'+(L?'':' (нет длины)')+'</th></tr>'+rows.map(S=>{let ok=tbl[S]>=I,dd=du(S);return '<tr class="'+(S===best?'best':'')+'"><td>'+S+' мм²</td><td class="'+(ok?'':'latetxt')+'">'+tbl[S]+' А</td><td class="'+(dd>5?'latetxt':'')+'">'+(L?dd.toFixed(1)+'%':'—')+'</td></tr>'}).join('')+'</table>'};
+  f.oninput=upd;f.onchange=upd;upd();
+}
+
+/* ---------- контакты на точке ---------- */
+const venueContacts=v=>Array.isArray(v.contacts)?v.contacts.filter(c=>c&&(c.name||c.phone)):[];
+const telDigits=p=>{let d=String(p||'').replace(/\D/g,'');if(d.length===11&&d[0]==='8')d='7'+d.slice(1);if(d.length===10)d='7'+d;return d};
+const contactHtml=c=>{let d=telDigits(c.phone);return '<div class="vconn contact"><span>'+esc(c.name||'Контакт')+(c.phone?'<small>'+esc(c.phone)+'</small>':'')+'</span>'+(d?'<span class="cbtns"><a class="action small" href="tel:+'+d+'">Позвонить</a><a class="action small" href="https://wa.me/'+d+'" target="_blank" rel="noopener">WhatsApp</a></span>':'')+'</div>'};
+
+/* ---------- статистика ---------- */
+async function statsModal(days){
+  days=days||30;
+  show('<button class="x" id="close">×</button><h2>Статистика</h2><div class="empty">Считаем…</div>');
+  let since=Date.now()-days*DAY,evs;
+  try{evs=store.mode==='cloud'?await store.cloud.loadEventsSince(since):(db.events||[]).filter(e=>(e.ts||0)>=since)}catch(err){console.error(err);show('<button class="x" id="close">×</button><h2>Статистика</h2><div class="empty warn">Не удалось загрузить историю: '+esc(err.code||err.message)+'</div>');return}
+  let issued=evs.filter(e=>['выезд','довоз','стационар'].includes(e.action)),byItem=new Map,trips=new Map;
+  issued.forEach(e=>{let k=e.itemId!=null?+e.itemId:e.name;let r=byItem.get(k)||{qty:0,n:0,name:e.name};r.qty+=+e.qty||0;r.n++;byItem.set(k,r)});
+  issued.filter(e=>e.action==='выезд').forEach(e=>{let day=new Date(e.ts||Date.now()).toDateString(),k=e.place+'|'+day;if(!trips.has(k))trips.set(k,e.place)});
+  let places=new Map;[...trips.values()].forEach(p=>places.set(p,(places.get(p)||0)+1));
+  let top=[...byItem.entries()].map(([k,r])=>({...r,x:db.items.find(x=>x.id===k)})).sort((a,b)=>b.qty-a.qty).slice(0,10),max=top[0]?.qty||1;
+  let used=new Set([...byItem.keys()]),idle=db.items.filter(x=>!used.has(x.id)&&!used.has(x.name)&&!committedQty(x));
+  let busy=db.items.filter(x=>x.qty>0&&!available(x)),util=db.items.filter(x=>x.qty>0).map(x=>({x,p:committedQty(x)/x.qty})).filter(r=>r.p>0&&r.p<1).sort((a,b)=>b.p-a.p).slice(0,8);
+  let bar=(label,sub,val,p)=>'<div class="statrow"><div class="statlbl"><b>'+label+'</b>'+(sub?'<small>'+sub+'</small>':'')+'</div><div class="statbar"><i style="width:'+Math.max(4,Math.round(p*100))+'%"></i></div><span class="whq">'+val+'</span></div>';
+  let sec=(t,h)=>h?'<div class="infosec"><div class="infoh">'+t+'</div>'+h+'</div>':'';
+  let firstTs=evs.reduce((m,e)=>Math.min(m,e.ts||Infinity),Infinity);
+  show('<button class="x" id="close">×</button><h2>Статистика</h2><div class="seg" id="statDays">'+[[7,'7 дней'],[30,'30 дней'],[90,'90 дней']].map(([d,l])=>'<label><input type="radio" name="sd" value="'+d+'"'+(d===days?' checked':'')+'><span>'+l+'</span></label>').join('')+'</div>'
+    +'<div class="calcres" style="margin-top:12px"><div><span>Выездов</span><b>'+trips.size+'</b></div><div><span>Выдано единиц</span><b>'+issued.reduce((n,e)=>n+(+e.qty||0),0)+'</b></div><div><span>Сейчас всё выдано</span><b>'+busy.length+'</b></div></div>'
+    +(isFinite(firstTs)&&firstTs>since+DAY?'<div class="hint" style="margin-top:6px">История ведётся с '+new Date(firstTs).toLocaleDateString('ru-RU')+', поэтому данных пока меньше, чем за весь период.</div>':'')
+    +sec('Сейчас нет на складе',busy.map(x=>bar(esc(x.name),x.size?esc(x.size):'','0 из '+x.qty,1)).join(''))
+    +sec('Почти всё выдано',util.map(r=>bar(esc(r.x.name),r.x.size?esc(r.x.size):'',available(r.x)+' из '+r.x.qty,r.p)).join(''))
+    +sec('Чаще всего берут',top.map(r=>bar(esc(r.x?.name||r.name),r.x?.size?esc(r.x.size):'',r.qty+' '+esc(r.x?.unit||'шт')+' · '+r.n+' раз',r.qty/max)).join('')||'<div class="hint">За этот период выдач не было</div>')
+    +sec('Популярные точки',[...places.entries()].sort((a,b)=>b[1]-a[1]).slice(0,6).map(([p,n],i,arr)=>bar(esc(p),'',n+' '+plural(n,'выезд','выезда','выездов'),n/arr[0][1])).join(''))
+    +(idle.length?'<details class="infosec"><summary class="infoh">Не брали за '+days+' дн. · '+idle.length+'</summary><div class="hint">'+idle.map(x=>esc(x.name)+(x.size?' ('+esc(x.size)+')':'')).join(', ')+'</div></details>':'')
+    +'<div class="foot"><button class="action" id="cancel">Закрыть</button></div>');
+  document.querySelectorAll('#statDays input').forEach(r=>r.onchange=()=>statsModal(+r.value));
 }
 
 /* ---------- push notifications ---------- */
@@ -565,6 +692,8 @@ const NAV_SHORT={'На выезде':'Выезды'};
 (function(){let tr=document.querySelector('.topright');if(!tr)return;
   let btn=document.createElement('button');btn.className='themebtn';btn.id='moreBtn';btn.type='button';btn.setAttribute('aria-label','Меню');btn.innerHTML=NI('<circle cx="5" cy="12" r="1.3" fill="currentColor"/><circle cx="12" cy="12" r="1.3" fill="currentColor"/><circle cx="19" cy="12" r="1.3" fill="currentColor"/>');
   let menu=document.createElement('div');menu.className='menu';menu.id='moreMenu';
+  [['menuChecks','Проверки и ТО',()=>checksOverview()],['menuCalc','Калькулятор',()=>calcModal()],['menuStats','Статистика',()=>statsModal()]].forEach(([id,l,f])=>{let b=document.createElement('button');b.id=id;b.type='button';b.className='action menuitem';b.textContent=l;b.onclick=f;menu.appendChild(b)});
+  menu.insertAdjacentHTML('beforeend','<div class="menusep"></div>');
   ['history','backup','restore'].forEach(id=>{let b=$(id);b.classList.add('menuitem');b.type='button';menu.appendChild(b)});
   menu.insertAdjacentHTML('beforeend','<div id="menuUser"></div>');tr.appendChild(btn);tr.appendChild(menu);
   btn.onclick=e=>{e.stopPropagation();menu.classList.toggle('open')};
