@@ -1,6 +1,6 @@
 // Network-first: always try the fresh app, fall back to the cached copy when offline.
 // Firebase traffic is never cached here (Firestore keeps its own offline cache).
-const CACHE = 'sklad-v12';
+const CACHE = 'sklad-v13';
 const SHELL = ['./', 'index.html', 'firebase-config.js', 'manifest.webmanifest', 'icon-192.png', 'icon-180.png'];
 self.addEventListener('install', e => { e.waitUntil(caches.open(CACHE).then(c => c.addAll(SHELL)).then(() => self.skipWaiting())); });
 self.addEventListener('activate', e => { e.waitUntil(caches.keys().then(ks => Promise.all(ks.filter(k => k !== CACHE).map(k => caches.delete(k)))).then(() => self.clients.claim())); });
@@ -15,7 +15,7 @@ self.addEventListener('fetch', e => {
 self.addEventListener('push', e => {
   let p = {}; try { p = e.data ? e.data.json() : {}; } catch (err) { p = { data: { body: e.data && e.data.text() } }; }
   const d = p.data || {}, n = p.notification || {};
-  e.waitUntil(self.registration.showNotification(d.title || n.title || 'Склад', {
+  e.waitUntil(self.registration.showNotification(d.title || n.title || 'ALT Electric', {
     body: d.body || n.body || '', icon: 'icon-192.png', badge: 'icon-192.png', tag: d.tag || undefined, data: { url: d.url || './' }
   }));
 });
