@@ -235,7 +235,8 @@ function startAdd(t){addTarget=t;drafts={};screen='Склад';$('search').value
 const SUBTITLES={'Склад':'','Точки':'Площадки: адрес, подключение, расстояние, каппы','На выезде':'Выдано на мероприятия · можно оформить возврат','Стационар':'Оборудование, закреплённое за точками','Ремонт':'Оборудование с неисправностями · учёт до ремонта'};
 function renderChrome(){
   let cloud=store.mode==='cloud';
-  $('userbox').innerHTML=cloud&&store.user?'<button class="themebtn'+(pushOn()?' on':'')+'" id="pushBtn" type="button" title="'+(pushOn()?'Уведомления включены':'Включить уведомления')+'">'+BELL+'</button><span class="who">'+esc(staffName(store.user.email))+(store.isAdmin?' · админ':'')+'</span><button class="action small" id="logout">Выйти</button>':'';
+  $('userbox').innerHTML=cloud&&store.user?'<button class="themebtn'+(pushOn()?' on':'')+'" id="pushBtn" type="button" title="'+(pushOn()?'Уведомления включены':'Включить уведомления')+'">'+BELL+'</button>':'';
+  $('menuUser').innerHTML=cloud&&store.user?'<div class="menuwho">'+esc(staffName(store.user.email))+(store.isAdmin?' · админ':'')+'</div><button class="action menuitem danger" id="logout" type="button">Выйти из аккаунта</button>':'';
   if($('pushBtn'))$('pushBtn').onclick=()=>pushOn()?toast('Уведомления на этом устройстве включены'):enableNotifications();
   if($('logout'))$('logout').onclick=()=>{if(confirm('Выйти из аккаунта на этом устройстве?'))store.cloud.signOut()};
   $('bottomnote').textContent=cloud?'Данные общие для всех сотрудников и обновляются автоматически.':'Данные хранятся только в этом браузере. Для общей работы откройте облачную версию приложения.';
@@ -254,10 +255,10 @@ function render(){
   if(cloud&&!db.items.length){renderSetup();return}
   let items=db.items,outPointSet=new Set(items.flatMap(x=>moveRows(x,'out').map(m=>m.tripId||m.id))),pointSet=new Set(items.flatMap(x=>x.fixed.map(p=>p.place))),stock=items.reduce((a,x)=>a+available(x),0);
   $('sumStock').textContent=stock;$('sumOut').textContent=outPointSet.size;$('sumFixed').textContent=pointSet.size;
-  $('title').textContent=screen;$('subtitle').textContent=SUBTITLES[screen];$('subtitle').style.display=SUBTITLES[screen]?'':'none';$('add').style.display=screen==='Склад'&&store.isAdmin||screen==='Точки'?'':'none';$('add').textContent=screen==='Точки'?'＋ Новая точка':'＋ Новая позиция';
+  $('title').textContent=screen;$('subtitle').textContent=SUBTITLES[screen];$('subtitle').style.display=SUBTITLES[screen]?'':'none';$('add').style.display=screen==='Склад'&&store.isAdmin||screen==='Точки'?'':'none';$('add').textContent=screen==='Точки'?'＋ Новая точка':'＋ Новая позиция';$('add').setAttribute('aria-label',$('add').textContent.slice(2));
   let nav=[['Склад',stock],['На выезде',outPointSet.size],['Стационар',pointSet.size],['Ремонт',items.reduce((n,x)=>n+badQty(x),0)],['Точки',(db.venues||[]).length]];
-  let late=overdueTrips();$('nav').innerHTML=nav.map(([s,n])=>`<button data-screen="${s}" class="${screen===s?'active':''}">${s}<em class="${s==='На выезде'&&late?'lateem':''}">${n}</em></button>`).join('');
-  document.querySelectorAll('[data-screen]').forEach(b=>b.onclick=()=>{screen=b.dataset.screen;render()});
+  let late=overdueTrips();$('nav').innerHTML=nav.map(([s,n])=>`<button data-screen="${s}" class="${screen===s?'active':''}"><span class="nico">${NAV_ICONS[s]}</span><span class="nlong">${s}</span><span class="nshort">${NAV_SHORT[s]||s}</span><em class="${s==='На выезде'&&late?'lateem':''}${s==='Склад'||s==='Точки'?' nocount':''}${n?'':' zero'}">${s==='На выезде'&&late?late:n}</em></button>`).join('');
+  document.querySelectorAll('[data-screen]').forEach(b=>b.onclick=()=>{if(screen!==b.dataset.screen){screen=b.dataset.screen;render();window.scrollTo(0,0)}});
   let q=$('search').value.toLowerCase().trim();$('search').placeholder=screen==='Склад'?'Найти оборудование…':screen==='Точки'?'Найти точку или адрес…':'Найти точку или оборудование…';if(screen==='Точки')renderVenues(q);
   if(screen==='Склад')renderStock(items,q);if(screen==='Склад'&&addTarget){$('content').insertAdjacentHTML('afterbegin','<div class="addbanner"><span>Довоз на «<b>'+esc(addTarget.place)+'</b>»: выберите оборудование и нажмите «Добавить»</span><button class="action small" id="addCancel">Отмена</button></div>');$('addCancel').onclick=()=>{addTarget=null;drafts={};render()}}if(screen==='На выезде')renderMoves(items,q,'out');if(screen==='Стационар')renderMoves(items,q,'fixed');if(screen==='Ремонт')renderRepair(items,q);
   let problems=inventoryIssues();if(problems.length)content.insertAdjacentHTML('afterbegin','<div class="empty warn"><b>Найдены ошибки остатков</b><br>'+problems.map(esc).join('<br>')+'</div>');
@@ -550,6 +551,23 @@ $('history').onclick=async()=>{if(store.mode!=='cloud')return showHistory(db.eve
 
 /* ---------- theme ---------- */
 const SUN='<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><circle cx="12" cy="12" r="4.5"/><path d="M12 2v2.5M12 19.5V22M4.2 4.2l1.8 1.8M18 18l1.8 1.8M2 12h2.5M19.5 12H22M4.2 19.8 6 18M18 6l1.8-1.8"/></svg>';
+/* ---------- нижняя панель и меню «⋯» ---------- */
+const NI=d=>'<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round">'+d+'</svg>';
+const NAV_ICONS={'Склад':NI('<path d="M3 8.5 12 4l9 4.5v10.5H3z"/><path d="M7 19v-7h10v7M7 15.5h10"/>'),
+ 'На выезде':NI('<path d="M2.5 6.5h11v9.5h-11zM13.5 10h4l3 3v3h-7"/><circle cx="6.5" cy="17.5" r="1.8"/><circle cx="17" cy="17.5" r="1.8"/>'),
+ 'Стационар':NI('<path d="M4 20V6l8-3 8 3v14"/><path d="M9 20v-5h6v5M8 9h2M14 9h2M8 12h2M14 12h2"/>'),
+ 'Ремонт':NI('<path d="M14.5 6.5a4 4 0 0 0-5.3 5.3L4 17l3 3 5.2-5.2a4 4 0 0 0 5.3-5.3l-2.4 2.4-2.6-.6-.6-2.6z"/>'),
+ 'Точки':NI('<path d="M12 21s-7-6.2-7-11.5a7 7 0 0 1 14 0C19 14.8 12 21 12 21z"/><circle cx="12" cy="9.5" r="2.5"/>')};
+const NAV_SHORT={'На выезде':'Выезды'};
+(function(){let tr=document.querySelector('.topright');if(!tr)return;
+  let btn=document.createElement('button');btn.className='themebtn';btn.id='moreBtn';btn.type='button';btn.setAttribute('aria-label','Меню');btn.innerHTML=NI('<circle cx="5" cy="12" r="1.3" fill="currentColor"/><circle cx="12" cy="12" r="1.3" fill="currentColor"/><circle cx="19" cy="12" r="1.3" fill="currentColor"/>');
+  let menu=document.createElement('div');menu.className='menu';menu.id='moreMenu';
+  ['history','backup','restore'].forEach(id=>{let b=$(id);b.classList.add('menuitem');b.type='button';menu.appendChild(b)});
+  menu.insertAdjacentHTML('beforeend','<div id="menuUser"></div>');tr.appendChild(btn);tr.appendChild(menu);
+  btn.onclick=e=>{e.stopPropagation();menu.classList.toggle('open')};
+  menu.onclick=e=>{if(e.target.closest('button'))menu.classList.remove('open')};
+  document.addEventListener('click',e=>{if(!e.target.closest('#moreMenu'))menu.classList.remove('open')})})();
+
 const MOON='<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linejoin="round"><path d="M20.5 14.5A8.5 8.5 0 0 1 9.5 3.5a8.5 8.5 0 1 0 11 11Z"/></svg>';
 function applyTheme(t){document.documentElement.setAttribute('data-theme',t);$('themeBtn').innerHTML=t==='dark'?SUN:MOON;$('themeBtn').title=t==='dark'?'Светлая тема':'Тёмная тема';let m=document.querySelector('meta[name=theme-color]');if(m)m.content=t==='dark'?'#0e1210':'#f3f5f2'}
 applyTheme(document.documentElement.getAttribute('data-theme')==='dark'?'dark':'light');
