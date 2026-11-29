@@ -536,35 +536,39 @@ function checksOverview(){
 const checksDueCount=()=>db.items.filter(x=>checkState(x).state==='overdue').length;
 
 /* ---------- калькулятор электрика ---------- */
-// Допустимый длительный ток для медных жил с резиновой изоляцией (ориентировочно, ПУЭ табл. 1.3.5 и 1.3.4).
-const AMP_MULTI={1.5:20,2.5:28,4:36,6:45,10:60,16:80,25:105,35:130,50:160,70:200,95:245,120:295};
-const AMP_SINGLE={1.5:23,2.5:30,4:41,6:50,10:80,16:100,25:140,35:170,50:215,70:270,95:330,120:385,150:440,185:510,240:605};
-const RHO=0.021; // медь, Ом·мм²/м с учётом нагрева
+// Допустимый длительный ток медных кабелей в резиновой изоляции на открытом воздухе (по данным производителей КГ / H07RN-F).
+// В прокате важна рабочая нагрузка: пиковая бывает кратковременно, поэтому пик сверяем с запасом ×1,5.
+const AMP_MULTI={1.5:23,2.5:30,4:41,6:50,10:70,16:90,25:115,35:140,50:175,70:215,95:260,120:300};
+const AMP_SINGLE={1.5:24,2.5:32,4:42,6:54,10:73,16:98,25:129,35:158,50:198,70:245,95:292,120:344,150:391,185:448,240:528};
+const RHO=0.021,PEAK_OK=1.5; // медь, Ом·мм²/м с учётом нагрева; допустимая кратковременная перегрузка на пике
 const firstLen=s=>{let n=String(s||'').replace(',','.').match(/\d+(?:\.\d+)?/g);return n?Math.max(...n.map(Number)):''};
 function calcModal(pre={}){
-  let st={by:'p',val:'',ph:3,len:pre.len||'',cab:'multi',cos:0.9};
+  let st={by:'p',val:'',ph:3,len:pre.len||'',cab:'multi',cos:0.9,load:70};
   try{Object.assign(st,JSON.parse(localStorage.getItem('sklad-calc')||'{}'))}catch(err){}
   if(pre.len)st.len=pre.len;
   let seg=(name,opts,cur)=>'<div class="seg">'+opts.map(([v,l])=>'<label><input type="radio" name="'+name+'" value="'+v+'"'+(String(cur)===String(v)?' checked':'')+'><span>'+l+'</span></label>').join('')+'</div>';
   show('<button class="x" id="close">×</button><h2>Калькулятор</h2><p>'+(pre.title?esc(pre.title)+' · ':'')+'ток, сечение и падение напряжения</p><form id="calc" onsubmit="return false">'
-    +'<div class="field"><label>Что известно</label>'+seg('by',[['p','Мощность, кВт'],['i','Ток, А']],st.by)+'<input name="val" type="number" inputmode="decimal" step="any" min="0" placeholder="Например: 60" value="'+esc(st.val)+'" style="margin-top:8px"></div>'
+    +'<div class="field"><label>Что известно (пиковая нагрузка)</label>'+seg('by',[['p','Мощность, кВт'],['i','Ток, А']],st.by)+'<input name="val" type="number" inputmode="decimal" step="any" min="0" placeholder="Например: 100" value="'+esc(st.val)+'" style="margin-top:8px"></div>'
+    +'<div class="field"><label>Рабочая нагрузка от пиковой</label>'+seg('load',[[100,'100%'],[80,'80%'],[70,'70%'],[50,'50%']],st.load)+'</div>'
     +'<div class="field"><label>Сеть</label>'+seg('ph',[[3,'3 фазы · 380 В'],[1,'1 фаза · 220 В']],st.ph)+'</div>'
     +'<div class="grid"><div class="field"><label>Длина линии, м</label><input name="len" type="number" inputmode="decimal" step="any" min="0" placeholder="Например: 50" value="'+esc(st.len)+'"></div><div class="field"><label>cos φ</label><input name="cos" type="number" inputmode="decimal" step="0.01" min="0.5" max="1" value="'+esc(st.cos)+'"></div></div>'
-    +'<div class="field"><label>Кабель</label>'+seg('cab',[['multi','Многожильный (КГ)'],['single','Одножильные']],st.cab)+'</div>'
-    +'<div id="calcOut" class="calcout"></div><div class="hint">Ориентировочный расчёт по ПУЭ для медного кабеля в резиновой изоляции, проложенного открыто. Падение напряжения считаем допустимым до 5%. Сверяйтесь с паспортом кабеля.</div>'
+    +'<div class="field"><label>Кабель (медь)</label>'+seg('cab',[['multi','Многожильный (КГ)'],['single','Одножильные']],st.cab)+'</div>'
+    +'<div id="calcOut" class="calcout"></div><div class="hint">Сечение подбирается по рабочему току. Пик допускается кратковременно до ×1,5 от допустимого тока. Допустимый ток взят для медного кабеля в резиновой изоляции на открытом воздухе по данным производителей. Падение напряжения считается при рабочем токе, допустимо до 5%. Если кабель лежит в бухте или на солнце, берите запас.</div>'
     +'<div class="foot"><button class="action" type="button" id="cancel">Закрыть</button></div></form>');
   let f=$('calc'),out=$('calcOut');
   let upd=()=>{let d=Object.fromEntries(new FormData(f));Object.assign(st,d);try{localStorage.setItem('sklad-calc',JSON.stringify(st))}catch(err){}
-    let v=parseFloat(String(d.val).replace(',','.')),L=parseFloat(String(d.len).replace(',','.'))||0,ph=+d.ph,cos=Math.min(1,Math.max(.5,parseFloat(String(d.cos).replace(',','.'))||.9)),U=ph===3?380:220;
+    let v=parseFloat(String(d.val).replace(',','.')),L=parseFloat(String(d.len).replace(',','.'))||0,ph=+d.ph,k=(+d.load||100)/100,cos=Math.min(1,Math.max(.5,parseFloat(String(d.cos).replace(',','.'))||.9)),U=ph===3?380:220;
     if(!(v>0)){out.innerHTML='<div class="hint">Введите '+(d.by==='p'?'мощность':'ток')+'</div>';return}
-    let I=d.by==='p'?v*1000/(ph===3?Math.sqrt(3)*U*cos:U*cos):v,P=d.by==='p'?v:(ph===3?Math.sqrt(3)*U*I*cos:U*I*cos)/1000;
+    let Ipk=d.by==='p'?v*1000/(ph===3?Math.sqrt(3)*U*cos:U*cos):v,P=d.by==='p'?v:(ph===3?Math.sqrt(3)*U*Ipk*cos:U*Ipk*cos)/1000,I=Ipk*k;
     let tbl=d.cab==='single'?AMP_SINGLE:AMP_MULTI,secs=Object.keys(tbl).map(Number).sort((a,b)=>a-b);
     let du=S=>L?(ph===3?Math.sqrt(3)*I*L*RHO*cos/S:2*I*L*RHO*cos/S)/U*100:0;
-    let byI=secs.find(S=>tbl[S]>=I),best=secs.find(S=>tbl[S]>=I&&du(S)<=5);
+    let fits=S=>tbl[S]>=I&&tbl[S]*PEAK_OK>=Ipk;
+    let byI=secs.find(fits),best=secs.find(S=>fits(S)&&du(S)<=5);
     let rows=secs.filter(S=>S>=(byI||secs[secs.length-1])/2.5).slice(0,6);
-    out.innerHTML='<div class="calcres"><div><span>Ток</span><b>'+I.toFixed(I<100?1:0)+' А</b></div><div><span>Мощность</span><b>'+P.toFixed(P<100?1:0)+' кВт</b></div><div class="'+(best?'good':'bad')+'"><span>Сечение</span><b>'+(best?best+' мм²':'—')+'</b></div></div>'
+    let f1=x=>x.toFixed(x<100?1:0);
+    out.innerHTML='<div class="calcres four"><div><span>Пик</span><b>'+f1(Ipk)+' А</b></div><div><span>Рабочий'+(k<1?' ('+d.load+'%)':'')+'</span><b>'+f1(I)+' А</b></div><div><span>Мощность</span><b>'+f1(P)+' кВт</b></div><div class="'+(best?'good':'bad')+'"><span>Сечение</span><b>'+(best?best+' мм²':'—')+'</b></div></div>'
       +(best?(byI&&best>byI?'<div class="hint">По току хватило бы '+byI+' мм², но на '+L+' м падение напряжения больше 5%, поэтому берём толще.</div>':''):'<div class="latewarn">'+(byI?'Падение напряжения больше 5% даже на '+secs[secs.length-1]+' мм². Нужна параллельная линия или короче трасса.':'Ток больше допустимого для '+secs[secs.length-1]+' мм². Нужны параллельные жилы.')+'</div>')
-      +'<table class="calctbl"><tr><th>Сечение</th><th>Допустимо</th><th>Падение'+(L?'':' (нет длины)')+'</th></tr>'+rows.map(S=>{let ok=tbl[S]>=I,dd=du(S);return '<tr class="'+(S===best?'best':'')+'"><td>'+S+' мм²</td><td class="'+(ok?'':'latetxt')+'">'+tbl[S]+' А</td><td class="'+(dd>5?'latetxt':'')+'">'+(L?dd.toFixed(1)+'%':'—')+'</td></tr>'}).join('')+'</table>'};
+      +'<table class="calctbl"><tr><th>Сечение</th><th>Допустимо</th><th>Падение'+(L?'':' (нет длины)')+'</th><th></th></tr>'+rows.map(S=>{let a=tbl[S],dd=du(S),stt=fits(S)?(Ipk>a?'<span class="warntxt">пик кратко</span>':'✓'):tbl[S]>=I?'<span class="latetxt">мал на пик</span>':'<span class="latetxt">мало</span>';return '<tr class="'+(S===best?'best':'')+'"><td>'+S+' мм²</td><td>'+a+' А</td><td class="'+(dd>5?'latetxt':'')+'">'+(L?dd.toFixed(1)+'%':'—')+'</td><td>'+stt+'</td></tr>'}).join('')+'</table>'};
   f.oninput=upd;f.onchange=upd;upd();
 }
 
