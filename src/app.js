@@ -257,6 +257,7 @@ function render(){
   $('sumStock').textContent=stock;$('sumOut').textContent=outPointSet.size;$('sumFixed').textContent=pointSet.size;
   $('title').textContent=screen;$('subtitle').textContent=SUBTITLES[screen];$('subtitle').style.display=SUBTITLES[screen]?'':'none';$('add').style.display=screen==='Склад'&&store.isAdmin||screen==='Точки'?'':'none';$('add').textContent=screen==='Точки'?'＋ Новая точка':'＋ Новая позиция';$('add').setAttribute('aria-label',$('add').textContent.slice(2));
   let nav=[['Склад',stock],['На выезде',outPointSet.size],['Стационар',pointSet.size],['Ремонт',items.reduce((n,x)=>n+badQty(x),0)],['Точки',(db.venues||[]).length]];
+  document.querySelectorAll('.sum[data-go]').forEach(c=>c.classList.toggle('active',c.dataset.go===screen));
   let late=overdueTrips();$('nav').innerHTML=nav.map(([s,n])=>`<button data-screen="${s}" class="${screen===s?'active':''}"><span class="nico">${NAV_ICONS[s]}</span><span class="nlong">${s}</span><span class="nshort">${NAV_SHORT[s]||s}</span><em class="${s==='На выезде'&&late?'lateem':''}${s==='Склад'||s==='Точки'?' nocount':''}${n?'':' zero'}">${s==='На выезде'&&late?late:n}</em></button>`).join('');
   document.querySelectorAll('[data-screen]').forEach(b=>b.onclick=()=>{if(screen!==b.dataset.screen){screen=b.dataset.screen;render();window.scrollTo(0,0)}});
   let q=$('search').value.toLowerCase().trim();$('search').placeholder=screen==='Склад'?'Найти оборудование…':screen==='Точки'?'Найти точку или адрес…':'Найти точку или оборудование…';if(screen==='Точки')renderVenues(q);
@@ -559,6 +560,8 @@ const NAV_ICONS={'Склад':NI('<path d="M3 8.5 12 4l9 4.5v10.5H3z"/><path d="
  'Ремонт':NI('<path d="M14.5 6.5a4 4 0 0 0-5.3 5.3L4 17l3 3 5.2-5.2a4 4 0 0 0 5.3-5.3l-2.4 2.4-2.6-.6-.6-2.6z"/>'),
  'Точки':NI('<path d="M12 21s-7-6.2-7-11.5a7 7 0 0 1 14 0C19 14.8 12 21 12 21z"/><circle cx="12" cy="9.5" r="2.5"/>')};
 const NAV_SHORT={'На выезде':'Выезды'};
+// Карточки с цифрами тоже переключают раздел.
+[['sumStock','Склад'],['sumOut','На выезде'],['sumFixed','Стационар']].forEach(([id,sc])=>{let c=$(id).closest('.sum');c.dataset.go=sc;c.setAttribute('role','button');c.tabIndex=0;c.onclick=()=>{if(store.mode==='cloud'&&!store.itemsLoaded)return;if(screen!==sc){screen=sc;render();window.scrollTo(0,0)}}});
 (function(){let tr=document.querySelector('.topright');if(!tr)return;
   let btn=document.createElement('button');btn.className='themebtn';btn.id='moreBtn';btn.type='button';btn.setAttribute('aria-label','Меню');btn.innerHTML=NI('<circle cx="5" cy="12" r="1.3" fill="currentColor"/><circle cx="12" cy="12" r="1.3" fill="currentColor"/><circle cx="19" cy="12" r="1.3" fill="currentColor"/>');
   let menu=document.createElement('div');menu.className='menu';menu.id='moreMenu';
