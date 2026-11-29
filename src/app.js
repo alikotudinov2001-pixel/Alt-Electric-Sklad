@@ -222,8 +222,16 @@ function hideLogin(){$('login').classList.remove('open');$('loginPass').value=''
 
 /* ---------- rendering ---------- */
 let screen='Склад',opened=new Set(),drafts={},addTarget=null;
+// Запоминаем вкладку и раскрытые категории, чтобы после закрытия приложение открылось там же.
+const UI_KEY=KP+'-ui',SCREENS=['Склад','Точки','На выезде','Стационар','Ремонт'];
+try{let u=JSON.parse(localStorage.getItem(UI_KEY)||'null');if(u){if(SCREENS.includes(u.screen))screen=u.screen;if(Array.isArray(u.opened))opened=new Set(u.opened.map(String))}}catch(err){}
+let uiSaved='';function saveUi(){let j=JSON.stringify({screen,opened:[...opened]});if(j===uiSaved)return;uiSaved=j;try{localStorage.setItem(UI_KEY,j)}catch(err){}}
+// Последние точки выдачи (до 3) — первыми в списке «Куда».
+const RECENT_KEY=KP+'-recent';function recentPlaces(){try{let r=JSON.parse(localStorage.getItem(RECENT_KEY)||'[]');return Array.isArray(r)?r.map(String):[]}catch(err){return []}}
+function rememberPlace(v){if(!v)return;try{localStorage.setItem(RECENT_KEY,JSON.stringify([v,...recentPlaces().filter(x=>x!==v)].slice(0,3)))}catch(err){}}
+
 // Довоз: дополнительная выдача на уже оформленный выезд (тот же tripId) или стационарную точку.
-function startAdd(t){addTarget=t;drafts={};screen='Склад';$('search').value='';render();window.scrollTo(0,0);toast('Выберите, что довезти на «'+t.place+'»')}
+function startAdd(t){addTarget=t;drafts={};screen='Склад';$('search').value='';$('searchClear').classList.remove('on');render();window.scrollTo(0,0);toast('Выберите, что довезти на «'+t.place+'»')}
 const SUBTITLES={'Склад':'','Точки':'Площадки: адрес, подключение, расстояние, каппы','На выезде':'Выдано на мероприятия · можно оформить возврат','Стационар':'Оборудование, закреплённое за точками','Ремонт':'Оборудование с неисправностями · учёт до ремонта'};
 function renderChrome(){
   let cloud=store.mode==='cloud';
@@ -241,7 +249,7 @@ function render(){
     content.innerHTML=store.error?'<div class="empty warn"><b>Не удалось подключиться к базе</b><br>'+esc(store.error)+'<br><br><button class="action" onclick="location.reload()">Повторить</button></div>':store.denied?'<div class="empty warn"><b>Доступ закрыт</b><br>Логин '+esc(loginName(store.user?.email))+' не добавлен в список сотрудников. Попросите владельца склада добавить его.</div>':store.user?'<div class="empty">Загрузка данных склада…</div>':'<div class="empty">Войдите, чтобы открыть склад</div>';
     return;
   }
-  hideSplash();
+  hideSplash();saveUi();
   $('restore').style.display=store.isAdmin?'':'none';
   if(cloud&&!db.items.length){renderSetup();return}
   let items=db.items,outPointSet=new Set(items.flatMap(x=>moveRows(x,'out').map(m=>m.tripId||m.id))),pointSet=new Set(items.flatMap(x=>x.fixed.map(p=>p.place))),stock=items.reduce((a,x)=>a+available(x),0);
@@ -497,9 +505,10 @@ function issueModal(){
   let trips=new Map;db.items.forEach(x=>moveRows(x,'out').forEach(m=>{let k=m.tripId||m.id;if(!trips.has(k))trips.set(k,{place:m.place,person:m.person,teardownAt:''});let t=trips.get(k);if(m.teardownAt&&m.teardownAt>t.teardownAt)t.teardownAt=m.teardownAt}));
   let stations=[...new Set(db.items.flatMap(x=>x.fixed.map(m=>m.place)).filter(Boolean))];
   let pre=addTarget?(addTarget.kind==='trip'?'trip:'+addTarget.key:'station:'+addTarget.place):'';
+  let recent=addTarget?[]:recentPlaces().map(v=>{if(v.startsWith('venue:')){let z=venueById(v.slice(6));return z?[v,z.name+(z.address?' · '+z.address:'')]:null}return points.includes(v)?[v,v]:null}).filter(Boolean);
   let opt=(v,label)=>`<option value="${esc(v)}" ${pre===v?'selected':''}>${esc(label)}</option>`;
   let fixedPerson=store.mode==='cloud'&&store.user?staffName(store.user.email):'',lastPerson='';try{lastPerson=localStorage.getItem('sklad-person')||''}catch(err){}
-  show(`<button class="x" id="close">×</button><h2>${addTarget?'Довоз на точку':'Шаг 2 · выберите точку'}</h2><p>Выбрано ${picked.length} ${plural(picked.length,'позиция','позиции','позиций')}: ${picked.map(([x,n])=>esc(x.name)+(x.size?' ('+esc(x.size)+')':'')+' × '+n).join(', ')}</p><form id="issue"><div class="field"><label>Точка / мероприятие</label><select name="place" required><option value="">Выберите точку</option>${trips.size?`<optgroup label="Довезти на текущий выезд">${[...trips].map(([k,t])=>opt('trip:'+k,t.place+(t.person?' · '+t.person:''))).join('')}</optgroup>`:''}<optgroup label="Новый выезд">${(db.venues||[]).slice().sort((a,b)=>String(a.name).localeCompare(String(b.name),'ru')).map(z=>opt('venue:'+z.id,z.name+(z.address?' · '+z.address:''))).join('')}${points.filter(p=>!(db.venues||[]).some(z=>z.name===p)).map(p=>opt(p,p)).join('')}<option value="__new">＋ Добавить новую точку…</option></optgroup><optgroup label="Стационар"><option value="__station">＋ Новая стационарная точка…</option>${stations.map(p=>opt('station:'+p,'Добавить на «'+p+'»')).join('')}</optgroup></select></div><div class="field" id="newPointField" style="display:none"><label>Название точки</label><input name="newPlace" placeholder="Введите название" maxlength="120" disabled></div><div class="field" id="stationPointField" style="display:none"><label>Где находится стационар</label><input name="stationPlace" placeholder="Например: Астана, театр" maxlength="120" disabled></div><div class="field" id="teardownField"><label>Демонтаж закончится</label><input type="datetime-local" name="teardown" required><div class="hint">Через 12 часов после этого времени, если выезд не вернут на базу, оформившему придёт напоминание</div></div><div class="field"><label>Кто оформляет</label>${fixedPerson?`<div class="issuer">${esc(fixedPerson)}</div>`:`<input name="person" placeholder="Имя сотрудника" required maxlength="80" value="${esc(lastPerson)}">`}</div><div class="foot"><button type="button" class="action" id="cancel">Назад</button><button class="action primary" id="issueSave">Подтвердить →</button></div></form>`);
+  show(`<button class="x" id="close">×</button><h2>${addTarget?'Довоз на точку':'Шаг 2 · выберите точку'}</h2><p>Выбрано ${picked.length} ${plural(picked.length,'позиция','позиции','позиций')}: ${picked.map(([x,n])=>esc(x.name)+(x.size?' ('+esc(x.size)+')':'')+' × '+n).join(', ')}</p><form id="issue"><div class="field"><label>Точка / мероприятие</label><select name="place" required><option value="">Выберите точку</option>${recent.length?`<optgroup label="Недавние">${recent.map(([v,l])=>opt(v,l)).join('')}</optgroup>`:''}${trips.size?`<optgroup label="Довезти на текущий выезд">${[...trips].map(([k,t])=>opt('trip:'+k,t.place+(t.person?' · '+t.person:''))).join('')}</optgroup>`:''}<optgroup label="Новый выезд">${(db.venues||[]).slice().sort((a,b)=>String(a.name).localeCompare(String(b.name),'ru')).map(z=>opt('venue:'+z.id,z.name+(z.address?' · '+z.address:''))).join('')}${points.filter(p=>!(db.venues||[]).some(z=>z.name===p)).map(p=>opt(p,p)).join('')}<option value="__new">＋ Добавить новую точку…</option></optgroup><optgroup label="Стационар"><option value="__station">＋ Новая стационарная точка…</option>${stations.map(p=>opt('station:'+p,'Добавить на «'+p+'»')).join('')}</optgroup></select></div><div class="field" id="newPointField" style="display:none"><label>Название точки</label><input name="newPlace" placeholder="Введите название" maxlength="120" disabled></div><div class="field" id="stationPointField" style="display:none"><label>Где находится стационар</label><input name="stationPlace" placeholder="Например: Астана, театр" maxlength="120" disabled></div><div class="field" id="teardownField"><label>Демонтаж закончится</label><input type="datetime-local" name="teardown" required><div class="hint">Через 12 часов после этого времени, если выезд не вернут на базу, оформившему придёт напоминание</div></div><div class="field"><label>Кто оформляет</label>${fixedPerson?`<div class="issuer">${esc(fixedPerson)}</div>`:`<input name="person" placeholder="Имя сотрудника" required maxlength="80" value="${esc(lastPerson)}">`}</div><div class="foot"><button type="button" class="action" id="cancel">Назад</button><button class="action primary" id="issueSave">Подтвердить →</button></div></form>`);
   let sel=document.querySelector('#issue select[name=place]'),newInput=document.querySelector('#issue input[name=newPlace]'),stationInput=document.querySelector('#issue input[name=stationPlace]');
   sel.onchange=()=>{let isNew=sel.value==='__new',isStation=sel.value==='__station',noTd=isStation||sel.value.startsWith('station:')||sel.value.startsWith('trip:'),td=document.querySelector('#issue input[name=teardown]');$('teardownField').style.display=noTd?'none':'';td.disabled=noTd;td.required=!noTd;$('newPointField').style.display=isNew?'':'none';$('stationPointField').style.display=isStation?'':'none';newInput.disabled=!isNew;newInput.required=isNew;stationInput.disabled=!isStation;stationInput.required=isStation};
   sel.onchange();
@@ -514,6 +523,7 @@ function issueModal(){
       if(!station)ctx.addPoint(place);
     },extra?'Довоз оформлен':station?'Стационар оформлен':'Выезд оформлен',{undo:true});
     if($('issueSave'))$('issueSave').disabled=false;
+    if(ok&&!extra&&!station)rememberPlace(venue?'venue:'+venue.id:place);
     if(ok){drafts={};addTarget=null;hide();screen=station?'Стационар':'На выезде';render();if(!station)safetyNotice()}};
 }
 
@@ -533,7 +543,8 @@ $('restoreFile').onchange=async e=>{let f=e.target.files?.[0];if(!f)return;if(ad
     if(await uploadAll(nd,'восстановление из копии')&&!cloud)toast('Копия восстановлена');
   }catch(err){console.error(err);toast('Файл не похож на резервную копию склада')}
   finally{e.target.value=''}};
-$('search').oninput=render;
+$('search').oninput=()=>{$('searchClear').classList.toggle('on',!!$('search').value);render()};
+$('searchClear').onclick=()=>{$('search').value='';$('searchClear').classList.remove('on');render();$('search').focus()};
 function showHistory(events){show(`<button class="x" id="close">×</button><h2>История</h2><p>Выдачи, возвраты и изменения${events.length>=200?' · последние 200 записей':''}</p>${events.length?events.slice(0,200).map(e=>`<div class="outrow"><span><b>${esc(e.name)}</b><div class="desc">${esc(e.action)}${e.place?' · '+esc(e.place):''} · ${esc(e.qty)} · ${esc(fmtTime(e))}${e.person?' · оформил: '+esc(e.person):''}${e.by&&staffName(e.by).toLowerCase()!==String(e.person||'').toLowerCase()&&loginName(e.by).toLowerCase()!==String(e.person||'').toLowerCase()?' · '+esc(staffName(e.by)):''}${e.note?' · '+esc(e.note):''}</div></span></div>`).join(''):'<div class="empty">Записей пока нет</div>'}<div class="foot"><button class="action" id="cancel">Закрыть</button></div>`)}
 $('history').onclick=async()=>{if(store.mode!=='cloud')return showHistory(db.events);show('<div class="empty">Загрузка истории…</div>');try{showHistory(await store.cloud.loadEvents())}catch(err){console.error(err);hide();toast(errText(err))}};
 
