@@ -72,6 +72,11 @@ function makeCtx(map){
 }
 // isAdmin: может добавлять/менять позиции, порядок и восстанавливать копию. Локально — всегда да.
 const store={mode:'local',user:null,cloud:null,itemsLoaded:false,denied:false,error:'',isAdmin:true};
+/* Заставка: показываем, пока нет ни экрана входа, ни данных склада. */
+const SPLASH_T0=Date.now();let splashDone=false;
+function splashText(t){let e=document.getElementById('splashTxt');if(e&&!splashDone)e.textContent=t}
+function hideSplash(){if(splashDone)return;splashDone=true;let el=document.getElementById('splash');if(!el)return;let wait=Math.max(0,(window.SKLAD_TEST?1500:350)-(Date.now()-SPLASH_T0));setTimeout(()=>{el.classList.add('gone');setTimeout(()=>el.remove(),400)},wait)}
+setTimeout(hideSplash,15000);
 const adminOnly=()=>{if(store.isAdmin)return false;toast('Это может делать только администратор');return true};
 const api=()=>store.mode==='cloud'?store.cloud:local;
 function errText(err){
@@ -232,9 +237,11 @@ function render(){
   let cloud=store.mode==='cloud',content=$('content');
   if(cloud&&(store.error||!store.user||store.denied||!store.itemsLoaded)){
     ['sumStock','sumOut','sumFixed'].forEach(id=>$(id).textContent='—');$('nav').innerHTML='';$('issuebar').classList.remove('show');$('add').style.display='none';
+    if(store.error||store.denied||(!store.user&&$('login').classList.contains('open')))hideSplash();else splashText(store.user?'Загружаем склад…':'Подключение…');
     content.innerHTML=store.error?'<div class="empty warn"><b>Не удалось подключиться к базе</b><br>'+esc(store.error)+'<br><br><button class="action" onclick="location.reload()">Повторить</button></div>':store.denied?'<div class="empty warn"><b>Доступ закрыт</b><br>Логин '+esc(loginName(store.user?.email))+' не добавлен в список сотрудников. Попросите владельца склада добавить его.</div>':store.user?'<div class="empty">Загрузка данных склада…</div>':'<div class="empty">Войдите, чтобы открыть склад</div>';
     return;
   }
+  hideSplash();
   $('restore').style.display=store.isAdmin?'':'none';
   if(cloud&&!db.items.length){renderSetup();return}
   let items=db.items,outPointSet=new Set(items.flatMap(x=>moveRows(x,'out').map(m=>m.tripId||m.id))),pointSet=new Set(items.flatMap(x=>x.fixed.map(p=>p.place))),stock=items.reduce((a,x)=>a+available(x),0);

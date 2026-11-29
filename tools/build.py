@@ -6,6 +6,17 @@ head = head.replace('<header class="top"><div class="brand"><div class="logo">С
  '<header class="top"><div class="brand"><img class="logoimg" src="data:image/png;base64,' + logo + '" alt="" width="46" height="46"></div><div class="topright"><div class="userbox" id="userbox"></div><button class="themebtn" id="themeBtn" type="button" aria-label="Сменить тему"></button></div></header>')
 # apply saved theme before first paint (no white flash in dark mode)
 head = head.replace('<title>', '<script>try{var t=localStorage.getItem("sklad-theme")||(matchMedia("(prefers-color-scheme: dark)").matches?"dark":"light");document.documentElement.setAttribute("data-theme",t)}catch(e){}</script><title>', 1)
+# Заставка при открытии: видна с первого кадра, пока приложение подключается к базе. Убирает hideSplash() в app.js.
+splash_css = ('<style>.splash{position:fixed;inset:0;z-index:60;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:22px;background:#f3f5f2;transition:opacity .35s ease,visibility .35s}'
+ ':root[data-theme=dark] .splash{background:#0e1210}.splash.gone{opacity:0;visibility:hidden}'
+ '.splash img{width:96px;height:96px;border-radius:24px;box-shadow:0 10px 30px #0002;animation:splashPulse 1.6s ease-in-out infinite}'
+ '.splashbar{width:140px;height:4px;border-radius:4px;background:#0001;overflow:hidden;position:relative}:root[data-theme=dark] .splashbar{background:#ffffff14}'
+ '.splashbar i{position:absolute;top:0;bottom:0;width:40%;border-radius:4px;background:#e8a317;animation:splashRun 1.1s ease-in-out infinite}'
+ '.splashtxt{font:500 14px -apple-system,system-ui,sans-serif;color:#6b756d;min-height:18px}:root[data-theme=dark] .splashtxt{color:#8d988f}'
+ '@keyframes splashPulse{50%{transform:scale(.94)}}@keyframes splashRun{0%{left:-40%}100%{left:100%}}'
+ '@media(prefers-reduced-motion:reduce){.splash img,.splashbar i{animation:none}}</style>')
+head = head.replace('</head>', splash_css + '</head>', 1)
+head = head.replace('<body>', '<body><div class="splash" id="splash"><img src="data:image/png;base64,' + logo + '" alt=""><div class="splashbar"><i></i></div><div class="splashtxt" id="splashTxt">Загрузка…</div></div>', 1)
 head = re.sub(r'<div class="bottomnote">[^<]*</div>', '<div class="bottomnote" id="bottomnote"></div>', head)
 pwa = ('<meta name="robots" content="noindex,nofollow"><link rel="manifest" href="manifest.webmanifest"><link rel="apple-touch-icon" href="icon-180.png"><meta name="apple-mobile-web-app-capable" content="yes"><meta name="mobile-web-app-capable" content="yes">')
 extra = ('<style>.userbox{display:flex;align-items:center;gap:8px;font-size:12px;color:var(--muted)}.action.small{padding:6px 10px;font-size:12px}'
