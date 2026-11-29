@@ -133,7 +133,8 @@ const local={
   async reorder(cat,ids){ids.forEach((id,i)=>{let x=db.items.find(a=>a.id===id);if(x)x.sortOrder=i});db.manualOrder={...db.manualOrder,[cat]:true};saveLocal();render()},
   async replaceAll(nd){try{localStorage.setItem(RESTORE_KEY,JSON.stringify(db))}catch(err){}db=nd;db.venues=db.venues||[];saveLocal();render()},
   async saveVenue(v){db.venues=db.venues||[];let i=db.venues.findIndex(z=>z.id===v.id);if(i>=0)db.venues[i]=v;else db.venues.push(v);saveLocal();render()},
-  async deleteVenue(id){db.venues=(db.venues||[]).filter(z=>z.id!==id);saveLocal();render()}
+  async deleteVenue(id){db.venues=(db.venues||[]).filter(z=>z.id!==id);saveLocal();render()},
+  async saveNorms(n){db.calcNorms=n;saveLocal()}
 };
 
 /* ---------- cloud mode (Firebase) ---------- */
@@ -177,6 +178,7 @@ async function initCloud(cfg){
       });
       return res;
     },
+    async saveNorms(n){await fs.setDoc(metaRef,{calcNorms:n},{merge:true})},
     async reorder(cat,ids){let b=fs.writeBatch(fdb);ids.forEach((id,i)=>b.update(itemRef(id),{sortOrder:i}));b.set(metaRef,{manualOrder:{[cat]:true}},{merge:true});await b.commit()},
     async replaceAll(nd,action){
       let keep=new Set(nd.items.map(x=>String(x.id))),ops=[];
@@ -198,7 +200,7 @@ async function initCloud(cfg){
     unsub.push(fs.onSnapshot(fs.doc(fdb,'config','access'),s=>{let a=(s.data()||{}).admins;store.isAdmin=Array.isArray(a)&&a.map(e=>String(e).toLowerCase()).includes(String(user.email||'').toLowerCase());let nm=(s.data()||{}).names;store.names=nm&&typeof nm==='object'?nm:{};scheduleRender()},err=>console.error(err)));
     unsub.push(fs.onSnapshot(itemsCol,s=>{db.items=s.docs.map(d=>normalizeItem(d.data()));store.itemsLoaded=true;store.denied=false;scheduleRender()},onErr));
     unsub.push(fs.onSnapshot(fs.collection(fdb,'venues'),s=>{db.venues=s.docs.map(d=>({...d.data(),id:d.id}));scheduleRender()},err=>console.error('venues',err)));
-    unsub.push(fs.onSnapshot(metaRef,s=>{let m=s.data()||{};db.points=Array.isArray(m.points)?m.points:[];db.manualOrder=m.manualOrder||{};scheduleRender()},onErr));
+    unsub.push(fs.onSnapshot(metaRef,s=>{let m=s.data()||{};db.points=Array.isArray(m.points)?m.points:[];db.manualOrder=m.manualOrder||{};db.calcNorms=Array.isArray(m.calcNorms)?m.calcNorms:null;scheduleRender()},onErr));
   });
   return cloud;
 }
@@ -536,40 +538,47 @@ function checksOverview(){
 const checksDueCount=()=>db.items.filter(x=>checkState(x).state==='overdue').length;
 
 /* ---------- калькулятор электрика ---------- */
-// Допустимый длительный ток медных кабелей в резиновой изоляции на открытом воздухе (по данным производителей КГ / H07RN-F).
-// В прокате важна рабочая нагрузка: пиковая бывает кратковременно, поэтому пик сверяем с запасом ×1,5.
-const AMP_MULTI={1.5:23,2.5:30,4:41,6:50,10:70,16:90,25:115,35:140,50:175,70:215,95:260,120:300};
-const AMP_SINGLE={1.5:24,2.5:32,4:42,6:54,10:73,16:98,25:129,35:158,50:198,70:245,95:292,120:344,150:391,185:448,240:528};
-const RHO=0.021,PEAK_OK=1.5; // медь, Ом·мм²/м с учётом нагрева; допустимая кратковременная перегрузка на пике
+// Считаем по нашим нормам: сколько кВт реально даём на кабель (ограничивает разъём/автомат, а не только нагрев).
+// Нормы правит админ (meta/app.calcNorms), по умолчанию — со слов Алика.
+const NORMS_DEFAULT=[{s:6,conn:'32 А',kw:18},{s:10,conn:'63 А',kw:30},{s:16,conn:'63 А',kw:50},{s:25,conn:'125 А',kw:80},{s:35,conn:'125 А',kw:100},{s:50,conn:'400 А',kw:140},{s:95,conn:'400 А',kw:180}];
+const RHO=0.021; // медь, Ом·мм²/м с учётом нагрева
+const calcNorms=()=>{let n=db.calcNorms;return Array.isArray(n)&&n.length?n.map(r=>({s:+r.s,conn:String(r.conn||''),kw:+r.kw})).filter(r=>r.s>0&&r.kw>0).sort((a,b)=>a.s-b.s):NORMS_DEFAULT};
 const firstLen=s=>{let n=String(s||'').replace(',','.').match(/\d+(?:\.\d+)?/g);return n?Math.max(...n.map(Number)):''};
 function calcModal(pre={}){
-  let st={by:'p',val:'',ph:3,len:pre.len||'',cab:'multi',cos:0.9,load:70};
-  try{Object.assign(st,JSON.parse(localStorage.getItem('sklad-calc')||'{}'))}catch(err){}
+  let st={by:'p',val:'',len:'',cos:0.9};
+  try{let o=JSON.parse(localStorage.getItem('sklad-calc')||'{}');['by','val','len','cos'].forEach(k=>{if(o[k]!=null)st[k]=o[k]})}catch(err){}
   if(pre.len)st.len=pre.len;
   let seg=(name,opts,cur)=>'<div class="seg">'+opts.map(([v,l])=>'<label><input type="radio" name="'+name+'" value="'+v+'"'+(String(cur)===String(v)?' checked':'')+'><span>'+l+'</span></label>').join('')+'</div>';
-  show('<button class="x" id="close">×</button><h2>Калькулятор</h2><p>'+(pre.title?esc(pre.title)+' · ':'')+'ток, сечение и падение напряжения</p><form id="calc" onsubmit="return false">'
-    +'<div class="field"><label>Что известно (пиковая нагрузка)</label>'+seg('by',[['p','Мощность, кВт'],['i','Ток, А']],st.by)+'<input name="val" type="number" inputmode="decimal" step="any" min="0" placeholder="Например: 100" value="'+esc(st.val)+'" style="margin-top:8px"></div>'
-    +'<div class="field"><label>Рабочая нагрузка от пиковой</label>'+seg('load',[[100,'100%'],[80,'80%'],[70,'70%'],[50,'50%']],st.load)+'</div>'
-    +'<div class="field"><label>Сеть</label>'+seg('ph',[[3,'3 фазы · 380 В'],[1,'1 фаза · 220 В']],st.ph)+'</div>'
+  show('<button class="x" id="close">×</button><h2>Калькулятор</h2><p>'+(pre.title?esc(pre.title)+' · ':'')+'какой кабель брать · 3 фазы, 380 В</p><form id="calc" onsubmit="return false">'
+    +'<div class="field"><label>Нагрузка</label>'+seg('by',[['p','Мощность, кВт'],['i','Ток, А']],st.by)+'<input name="val" type="number" inputmode="decimal" step="any" min="0" placeholder="Например: 40" value="'+esc(st.val)+'" style="margin-top:8px"></div>'
     +'<div class="grid"><div class="field"><label>Длина линии, м</label><input name="len" type="number" inputmode="decimal" step="any" min="0" placeholder="Например: 50" value="'+esc(st.len)+'"></div><div class="field"><label>cos φ</label><input name="cos" type="number" inputmode="decimal" step="0.01" min="0.5" max="1" value="'+esc(st.cos)+'"></div></div>'
-    +'<div class="field"><label>Кабель (медь)</label>'+seg('cab',[['multi','Многожильный (КГ)'],['single','Одножильные']],st.cab)+'</div>'
-    +'<div id="calcOut" class="calcout"></div><div class="hint">Сечение подбирается по рабочему току. Пик допускается кратковременно до ×1,5 от допустимого тока. Допустимый ток взят для медного кабеля в резиновой изоляции на открытом воздухе по данным производителей. Падение напряжения считается при рабочем токе, допустимо до 5%. Если кабель лежит в бухте или на солнце, берите запас.</div>'
-    +'<div class="foot"><button class="action" type="button" id="cancel">Закрыть</button></div></form>');
+    +'<div id="calcOut" class="calcout"></div><div class="hint">Максимум по кабелю — наши нормы: сколько кВт реально даём на это сечение с этим разъёмом. Падение напряжения считается для медного кабеля, допустимо до 5%.</div>'
+    +'<div class="foot">'+(store.isAdmin?'<button class="action" type="button" id="normsEdit" style="margin-right:auto">Нормы</button>':'')+'<button class="action" type="button" id="cancel">Закрыть</button></div></form>');
+  if($('normsEdit'))$('normsEdit').onclick=()=>normsModal(pre);
   let f=$('calc'),out=$('calcOut');
   let upd=()=>{let d=Object.fromEntries(new FormData(f));Object.assign(st,d);try{localStorage.setItem('sklad-calc',JSON.stringify(st))}catch(err){}
-    let v=parseFloat(String(d.val).replace(',','.')),L=parseFloat(String(d.len).replace(',','.'))||0,ph=+d.ph,k=(+d.load||100)/100,cos=Math.min(1,Math.max(.5,parseFloat(String(d.cos).replace(',','.'))||.9)),U=ph===3?380:220;
+    let v=parseFloat(String(d.val).replace(',','.')),L=parseFloat(String(d.len).replace(',','.'))||0,cos=Math.min(1,Math.max(.5,parseFloat(String(d.cos).replace(',','.'))||.9)),U=380,k3=Math.sqrt(3)*U*cos;
     if(!(v>0)){out.innerHTML='<div class="hint">Введите '+(d.by==='p'?'мощность':'ток')+'</div>';return}
-    let Ipk=d.by==='p'?v*1000/(ph===3?Math.sqrt(3)*U*cos:U*cos):v,P=d.by==='p'?v:(ph===3?Math.sqrt(3)*U*Ipk*cos:U*Ipk*cos)/1000,I=Ipk*k;
-    let tbl=d.cab==='single'?AMP_SINGLE:AMP_MULTI,secs=Object.keys(tbl).map(Number).sort((a,b)=>a-b);
-    let du=S=>L?(ph===3?Math.sqrt(3)*I*L*RHO*cos/S:2*I*L*RHO*cos/S)/U*100:0;
-    let fits=S=>tbl[S]>=I&&tbl[S]*PEAK_OK>=Ipk;
-    let byI=secs.find(fits),best=secs.find(S=>fits(S)&&du(S)<=5);
-    let rows=secs.filter(S=>S>=(byI||secs[secs.length-1])/2.5).slice(0,6);
-    let f1=x=>x.toFixed(x<100?1:0);
-    out.innerHTML='<div class="calcres four"><div><span>Пик</span><b>'+f1(Ipk)+' А</b></div><div><span>Рабочий'+(k<1?' ('+d.load+'%)':'')+'</span><b>'+f1(I)+' А</b></div><div><span>Мощность</span><b>'+f1(P)+' кВт</b></div><div class="'+(best?'good':'bad')+'"><span>Сечение</span><b>'+(best?best+' мм²':'—')+'</b></div></div>'
-      +(best?(byI&&best>byI?'<div class="hint">По току хватило бы '+byI+' мм², но на '+L+' м падение напряжения больше 5%, поэтому берём толще.</div>':''):'<div class="latewarn">'+(byI?'Падение напряжения больше 5% даже на '+secs[secs.length-1]+' мм². Нужна параллельная линия или короче трасса.':'Ток больше допустимого для '+secs[secs.length-1]+' мм². Нужны параллельные жилы.')+'</div>')
-      +'<table class="calctbl"><tr><th>Сечение</th><th>Допустимо</th><th>Падение'+(L?'':' (нет длины)')+'</th><th></th></tr>'+rows.map(S=>{let a=tbl[S],dd=du(S),stt=fits(S)?(Ipk>a?'<span class="warntxt">пик кратко</span>':'✓'):tbl[S]>=I?'<span class="latetxt">мал на пик</span>':'<span class="latetxt">мало</span>';return '<tr class="'+(S===best?'best':'')+'"><td>'+S+' мм²</td><td>'+a+' А</td><td class="'+(dd>5?'latetxt':'')+'">'+(L?dd.toFixed(1)+'%':'—')+'</td><td>'+stt+'</td></tr>'}).join('')+'</table>'};
+    let P=d.by==='p'?v:k3*v/1000,I=d.by==='p'?v*1000/k3:v;
+    let norms=calcNorms(),du=S=>L?Math.sqrt(3)*I*L*RHO*cos/S/U*100:0;
+    let rows=norms.map(r=>{let load=P/r.kw,dd=du(r.s);return {...r,load,dd,ok:load<=1&&dd<=5}}),best=rows.find(r=>r.ok);
+    let maxKw=norms[norms.length-1]?.kw||0;
+    out.innerHTML='<div class="calcres"><div><span>Ток</span><b>'+I.toFixed(I<100?1:0)+' А</b></div><div><span>Мощность</span><b>'+P.toFixed(P<100?1:0)+' кВт</b></div><div class="'+(best?'good':'bad')+'"><span>Кабель</span><b>'+(best?best.s+' мм²':'—')+'</b></div></div>'
+      +(best?'<div class="hint">'+best.s+' мм² · разъём '+esc(best.conn)+' · загрузка '+Math.round(best.load*100)+'% от нормы'+(L?' · падение '+best.dd.toFixed(1)+'%':'')+'</div>':'<div class="latewarn">'+(P>maxKw?'Больше '+maxKw+' кВт на одну линию — нужно несколько линий.':'На '+L+' м падение напряжения больше 5% на всех кабелях — нужна вторая линия или ближе подключение.')+'</div>')
+      +'<table class="calctbl"><tr><th>Кабель</th><th>Разъём</th><th>Норма</th><th>Падение</th><th></th></tr>'+rows.map(r=>'<tr class="'+(best&&r.s===best.s?'best':'')+'"><td>'+r.s+' мм²</td><td>'+esc(r.conn)+'</td><td class="'+(r.load>1?'latetxt':'')+'">'+r.kw+' кВт</td><td class="'+(r.dd>5?'latetxt':'')+'">'+(L?r.dd.toFixed(1)+'%':'—')+'</td><td>'+(r.ok?(r.load>0.9?'<span class="warntxt">на пределе</span>':'✓'):r.load>1?'<span class="latetxt">мало</span>':'<span class="latetxt">длинно</span>')+'</td></tr>').join('')+'</table>'};
   f.oninput=upd;f.onchange=upd;upd();
+}
+function normsModal(pre){
+  if(adminOnly())return;
+  let row=r=>'<div class="normrow"><input class="nS" type="number" inputmode="decimal" step="any" min="0" placeholder="мм²" value="'+esc(r.s)+'"><input class="nC" maxlength="30" placeholder="разъём" value="'+esc(r.conn)+'"><input class="nK" type="number" inputmode="decimal" step="any" min="0" placeholder="кВт" value="'+esc(r.kw)+'"><button type="button" class="connDel" aria-label="Убрать">×</button></div>';
+  show('<button class="x" id="close">×</button><h2>Нормы нагрузки</h2><p>Сколько кВт максимум даём на кабель. По этим цифрам калькулятор подбирает кабель у всех сотрудников.</p><div class="normhead"><span>Сечение, мм²</span><span>Разъём</span><span>Макс, кВт</span><span></span></div><div id="normList">'+calcNorms().map(row).join('')+'</div><button type="button" class="action small" id="normAdd">＋ Добавить кабель</button><div class="foot"><button class="action" type="button" id="normReset" style="margin-right:auto">По умолчанию</button><button class="action" type="button" id="normBack">Назад</button><button class="action primary" type="button" id="normSave">Сохранить</button></div>');
+  let bind=()=>document.querySelectorAll('#normList .connDel').forEach(b=>b.onclick=()=>b.closest('.normrow').remove());bind();
+  $('normAdd').onclick=()=>{$('normList').insertAdjacentHTML('beforeend',row({s:'',conn:'',kw:''}));bind()};
+  $('normBack').onclick=()=>calcModal(pre);
+  $('normReset').onclick=()=>{$('normList').innerHTML=NORMS_DEFAULT.map(row).join('');bind()};
+  $('normSave').onclick=async()=>{let n=[...document.querySelectorAll('.normrow')].map(r=>({s:parseFloat(r.querySelector('.nS').value.replace(',','.')),conn:r.querySelector('.nC').value.trim(),kw:parseFloat(r.querySelector('.nK').value.replace(',','.'))})).filter(r=>r.s>0&&r.kw>0).sort((a,b)=>a.s-b.s);
+    if(!n.length)return toast('Добавьте хотя бы один кабель');
+    try{await api().saveNorms(n);toast('Нормы сохранены');calcModal(pre)}catch(err){console.error(err);toast(errText(err))}};
 }
 
 /* ---------- контакты на точке ---------- */
