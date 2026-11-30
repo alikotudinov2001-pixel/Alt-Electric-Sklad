@@ -34,7 +34,7 @@ const fail=msg=>{throw new Fail(msg)};
 /* ---------- model ---------- */
 const CAT_ORDER=['Щиты','Водные кабеля','32ые кабеля','Каппы'];
 const LEGACY_NAMES={'Сопля 35':'КГ 35мм²х5 сопля','Сопля 25':'КГ 25мм²х5 сопля','Кабель 25':'КГ 25мм²х5 кабель','Кабель 35':'КГ 35мм²х5 кабель','Кабель 16':'КГ 16мм²х5 кабель','Кабель 10':'КГ 10мм²х5 кабель','Кабель 10 белый':'КГ 10мм²х5 кабель белый','Кабель 10 чёрный':'КГ 10мм²х5 кабель чёрный'};
-let db={items:[],events:[],points:[],manualOrder:{},venues:[]};
+let db={items:[],events:[],points:[],manualOrder:{},venues:[],tasks:[]};
 
 function normalizeItem(x){
   if(['Вводные кабеля','Вводные кабели','95-е кабели'].includes(x.cat))x.cat='Водные кабеля';
@@ -131,10 +131,13 @@ const local={
     saveLocal();render();return {pre,post:new Map([...map].map(([k,v])=>[k,clone(v)]))};
   },
   async reorder(cat,ids){ids.forEach((id,i)=>{let x=db.items.find(a=>a.id===id);if(x)x.sortOrder=i});db.manualOrder={...db.manualOrder,[cat]:true};saveLocal();render()},
-  async replaceAll(nd){try{localStorage.setItem(RESTORE_KEY,JSON.stringify(db))}catch(err){}db=nd;db.venues=db.venues||[];saveLocal();render()},
+  async replaceAll(nd){try{localStorage.setItem(RESTORE_KEY,JSON.stringify(db))}catch(err){}let keep={calcNorms:db.calcNorms,tasks:db.tasks};db=nd;db.venues=db.venues||[];if(!db.calcNorms&&keep.calcNorms)db.calcNorms=keep.calcNorms;db.tasks=db.tasks||keep.tasks||[];saveLocal();render()},
   async saveVenue(v){db.venues=db.venues||[];let i=db.venues.findIndex(z=>z.id===v.id);if(i>=0)db.venues[i]=v;else db.venues.push(v);saveLocal();render()},
   async deleteVenue(id){db.venues=(db.venues||[]).filter(z=>z.id!==id);saveLocal();render()},
-  async saveNorms(n){db.calcNorms=n;saveLocal()}
+  async saveNorms(n){db.calcNorms=n;saveLocal()},
+  async createTask(t){db.tasks=[t,...(db.tasks||[])];saveLocal();render()},
+  async updateTask(id,f){let t=(db.tasks||[]).find(z=>z.id===id);if(!t)fail('Задача уже удалена');Object.assign(t,f);saveLocal();render()},
+  async deleteTask(id){db.tasks=(db.tasks||[]).filter(z=>z.id!==id);saveLocal();render()}
 };
 
 /* ---------- cloud mode (Firebase) ---------- */
@@ -178,6 +181,9 @@ async function initCloud(cfg){
       });
       return res;
     },
+    async createTask(t){if(!navigator.onLine)fail('Нет интернета — задача не отправлена');await fs.setDoc(fs.doc(fdb,'tasks',t.id),clone(t))},
+    async updateTask(id,f){if(!navigator.onLine)fail('Нет интернета — изменение не сохранено');await fs.updateDoc(fs.doc(fdb,'tasks',id),clone(f))},
+    async deleteTask(id){if(!navigator.onLine)fail('Нет интернета — задача не удалена');await fs.deleteDoc(fs.doc(fdb,'tasks',id))},
     async saveNorms(n){await fs.setDoc(metaRef,{calcNorms:n},{merge:true})},
     async reorder(cat,ids){let b=fs.writeBatch(fdb);ids.forEach((id,i)=>b.update(itemRef(id),{sortOrder:i}));b.set(metaRef,{manualOrder:{[cat]:true}},{merge:true});await b.commit()},
     async replaceAll(nd,action){
@@ -193,13 +199,14 @@ async function initCloud(cfg){
   };
   authM.onAuthStateChanged(auth,user=>{
     unsub.forEach(f=>f());unsub=[];store.user=user;store.denied=false;store.itemsLoaded=false;store.isAdmin=false;
-    db={items:[],events:[],points:[],manualOrder:{},venues:[]};
+    db={items:[],events:[],points:[],manualOrder:{},venues:[],tasks:[]};
     if(!user){showLogin();render();return}
     hideLogin();render();
     try{if(window.Notification&&Notification.permission==='granted'&&localStorage.getItem('sklad-push'))cloud.registerPush().catch(err=>console.warn('push refresh',err))}catch(err){}
-    unsub.push(fs.onSnapshot(fs.doc(fdb,'config','access'),s=>{let a=(s.data()||{}).admins;store.isAdmin=Array.isArray(a)&&a.map(e=>String(e).toLowerCase()).includes(String(user.email||'').toLowerCase());let nm=(s.data()||{}).names;store.names=nm&&typeof nm==='object'?nm:{};scheduleRender()},err=>console.error(err)));
+    unsub.push(fs.onSnapshot(fs.doc(fdb,'config','access'),s=>{let a=(s.data()||{}).admins;store.isAdmin=Array.isArray(a)&&a.map(e=>String(e).toLowerCase()).includes(String(user.email||'').toLowerCase());let em=(s.data()||{}).emails;store.staff=Array.isArray(em)?[...new Set(em.map(e=>String(e).trim().toLowerCase()))].filter(e=>/^[^\s"'@]+@[^\s"'@]+$/.test(e)):[];let nm=(s.data()||{}).names;store.names=nm&&typeof nm==='object'?nm:{};scheduleRender()},err=>console.error(err)));
     unsub.push(fs.onSnapshot(itemsCol,s=>{db.items=s.docs.map(d=>normalizeItem(d.data()));store.itemsLoaded=true;store.denied=false;scheduleRender()},onErr));
     unsub.push(fs.onSnapshot(fs.collection(fdb,'venues'),s=>{db.venues=s.docs.map(d=>({...d.data(),id:d.id}));scheduleRender()},err=>console.error('venues',err)));
+    unsub.push(fs.onSnapshot(fs.query(fs.collection(fdb,'tasks'),fs.orderBy('createdAt','desc'),fs.limit(150)),s=>{db.tasks=s.docs.map(d=>({...d.data(),id:d.id}));if(!s.metadata.fromCache)announceTasks();scheduleRender()},err=>console.error('tasks',err)));
     unsub.push(fs.onSnapshot(metaRef,s=>{let m=s.data()||{};db.points=Array.isArray(m.points)?m.points:[];db.manualOrder=m.manualOrder||{};db.calcNorms=Array.isArray(m.calcNorms)?m.calcNorms:null;scheduleRender()},onErr));
   });
   return cloud;
@@ -227,7 +234,7 @@ function hideLogin(){$('login').classList.remove('open');$('loginPass').value=''
 /* ---------- rendering ---------- */
 let screen='Склад',opened=new Set(),drafts={},addTarget=null;
 // Запоминаем вкладку и раскрытые категории, чтобы после закрытия приложение открылось там же.
-const UI_KEY=KP+'-ui',SCREENS=['Склад','Точки','На выезде','Стационар','Ремонт'];
+const UI_KEY=KP+'-ui',SCREENS=['Склад','Точки','На выезде','Стационар','Ремонт','Задачи'];
 try{let u=JSON.parse(localStorage.getItem(UI_KEY)||'null');if(u){if(SCREENS.includes(u.screen))screen=u.screen;if(Array.isArray(u.opened))opened=new Set(u.opened.map(String))}}catch(err){}
 let uiSaved='';function saveUi(){let j=JSON.stringify({screen,opened:[...opened]});if(j===uiSaved)return;uiSaved=j;try{localStorage.setItem(UI_KEY,j)}catch(err){}}
 // Последние точки выдачи (до 3) — первыми в списке «Куда».
@@ -236,7 +243,7 @@ function rememberPlace(v){if(!v)return;try{localStorage.setItem(RECENT_KEY,JSON.
 
 // Довоз: дополнительная выдача на уже оформленный выезд (тот же tripId) или стационарную точку.
 function startAdd(t){addTarget=t;drafts={};screen='Склад';$('search').value='';$('searchClear').classList.remove('on');render();window.scrollTo(0,0);toast('Выберите, что довезти на «'+t.place+'»')}
-const SUBTITLES={'Склад':'','Точки':'Площадки: адрес, подключение, расстояние, каппы','На выезде':'Выдано на мероприятия · можно оформить возврат','Стационар':'Оборудование, закреплённое за точками','Ремонт':'Оборудование с неисправностями · учёт до ремонта'};
+const SUBTITLES={'Склад':'','Задачи':'Поручения сотрудникам','Точки':'Площадки: адрес, подключение, расстояние, каппы','На выезде':'Выдано на мероприятия · можно оформить возврат','Стационар':'Оборудование, закреплённое за точками','Ремонт':'Оборудование с неисправностями · учёт до ремонта'};
 function renderChrome(){
   let cloud=store.mode==='cloud';
   $('userbox').innerHTML=cloud&&store.user?'<button class="themebtn'+(pushOn()?' on':'')+'" id="pushBtn" type="button" title="'+(pushOn()?'Уведомления включены':'Включить уведомления')+'">'+BELL+'</button>':'';
@@ -260,17 +267,17 @@ function render(){
   if(cloud&&!db.items.length){renderSetup();return}
   let items=db.items,outPointSet=new Set(items.flatMap(x=>moveRows(x,'out').map(m=>m.tripId||m.id))),pointSet=new Set(items.flatMap(x=>x.fixed.map(p=>p.place))),stock=items.reduce((a,x)=>a+available(x),0);
   $('sumStock').textContent=stock;$('sumOut').textContent=outPointSet.size;$('sumFixed').textContent=pointSet.size;
-  $('title').textContent=screen;$('subtitle').textContent=SUBTITLES[screen];$('subtitle').style.display=SUBTITLES[screen]?'':'none';$('add').style.display=screen==='Склад'&&store.isAdmin||screen==='Точки'?'':'none';$('add').textContent=screen==='Точки'?'＋ Новая точка':'＋ Новая позиция';$('add').setAttribute('aria-label',$('add').textContent.slice(2));
-  let nav=[['Склад',stock],['На выезде',outPointSet.size],['Стационар',pointSet.size],['Ремонт',items.reduce((n,x)=>n+badQty(x),0)],['Точки',(db.venues||[]).length]];
+  $('title').textContent=screen;$('subtitle').textContent=SUBTITLES[screen];$('subtitle').style.display=SUBTITLES[screen]?'':'none';$('add').style.display=(screen==='Склад'||screen==='Задачи')&&store.isAdmin||screen==='Точки'?'':'none';$('add').textContent=screen==='Точки'?'＋ Новая точка':screen==='Задачи'?'＋ Новая задача':'＋ Новая позиция';$('add').setAttribute('aria-label',$('add').textContent.slice(2));
+  let nav=[['Склад',stock],['На выезде',outPointSet.size],['Стационар',pointSet.size],['Ремонт',items.reduce((n,x)=>n+badQty(x),0)],['Точки',(db.venues||[]).length],['Задачи',openTasks().length]];
   document.querySelectorAll('.sum[data-go]').forEach(c=>c.classList.toggle('active',c.dataset.go===screen));
-  let late=overdueTrips();$('nav').innerHTML=nav.map(([s,n])=>`<button data-screen="${s}" class="${screen===s?'active':''}"><span class="nico">${NAV_ICONS[s]}</span><span class="nlong">${s}</span><span class="nshort">${NAV_SHORT[s]||s}</span><em class="${s==='На выезде'&&late?'lateem':''}${s==='Склад'||s==='Точки'?' nocount':''}${n?'':' zero'}">${s==='На выезде'&&late?late:n}</em></button>`).join('');
+  let late=overdueTrips();$('nav').innerHTML=nav.map(([s,n])=>`<button data-screen="${s}" class="${screen===s?'active':''}"><span class="nico">${NAV_ICONS[s]}</span><span class="nlong">${s}</span><span class="nshort">${NAV_SHORT[s]||s}</span><em class="${s==='На выезде'&&late||s==='Задачи'&&openTasks().some(taskLate)?'lateem':''}${s==='Склад'||s==='Точки'?' nocount':''}${n?'':' zero'}">${s==='На выезде'&&late?late:n}</em></button>`).join('');
   document.querySelectorAll('[data-screen]').forEach(b=>b.onclick=()=>{if(screen!==b.dataset.screen){screen=b.dataset.screen;render();window.scrollTo(0,0)}});
-  let q=$('search').value.toLowerCase().trim();$('search').placeholder=screen==='Склад'?'Найти оборудование…':screen==='Точки'?'Найти точку или адрес…':'Найти точку или оборудование…';if(screen==='Точки')renderVenues(q);
+  let q=$('search').value.toLowerCase().trim();$('search').placeholder=screen==='Склад'?'Найти оборудование…':screen==='Точки'?'Найти точку или адрес…':screen==='Задачи'?'Найти задачу…':'Найти точку или оборудование…';if(screen==='Точки')renderVenues(q);if(screen==='Задачи')renderTasks(q);
   if(screen==='Склад')renderStock(items,q);if(screen==='Склад'&&addTarget){$('content').insertAdjacentHTML('afterbegin','<div class="addbanner"><span>Довоз на «<b>'+esc(addTarget.place)+'</b>»: выберите оборудование и нажмите «Добавить»</span><button class="action small" id="addCancel">Отмена</button></div>');$('addCancel').onclick=()=>{addTarget=null;drafts={};render()}}if(screen==='На выезде')renderMoves(items,q,'out');if(screen==='Стационар')renderMoves(items,q,'fixed');if(screen==='Ремонт')renderRepair(items,q);
   let problems=inventoryIssues();if(problems.length)content.insertAdjacentHTML('afterbegin','<div class="empty warn"><b>Найдены ошибки остатков</b><br>'+problems.map(esc).join('<br>')+'</div>');
-  $('add').onclick=()=>screen==='Точки'?venueModal():itemModal();
+  $('add').onclick=()=>screen==='Точки'?venueModal():screen==='Задачи'?taskModal():itemModal();
   Object.keys(drafts).forEach(id=>{let x=items.find(a=>String(a.id)===id);if(!x||drafts[id]>available(x))drafts[id]=x?available(x):0});
-  let count=Object.values(drafts).filter(n=>n>0).length;$('issuebar').classList.toggle('show',screen==='Склад'&&count>0);$('pickedCount').textContent=`Выбрано позиций: ${count}`;$('issueButton').textContent=addTarget?'Добавить →':'Далее →';$('issueButton').onclick=issueModal;
+  let count=Object.values(drafts).filter(n=>n>0).length;$('issuebar').classList.toggle('show',screen==='Склад'&&count>0);$('pickedCount').textContent=`Выбрано позиций: ${count}`;$('issueButton').textContent=addTarget?'Добавить →':'Далее →';$('issueButton').onclick=issueModal;$('issueText').onclick=()=>shareText('Отобранное',pickedText(),true);
 }
 function renderSetup(){
   ['sumStock','sumOut','sumFixed'].forEach(id=>$(id).textContent='0');$('nav').innerHTML='';$('add').style.display='none';
@@ -334,12 +341,13 @@ function renderMoves(items,q,type){
   let grouped=new Map;
   entries.filter(e=>(e.place+' '+e.x.name+' '+e.x.size+' '+(e.m.person||'')).toLowerCase().includes(q)).forEach(e=>{let key=type==='out'?e.trip:e.place;if(!grouped.has(key))grouped.set(key,{place:e.place,trip:e.trip,arr:[]});grouped.get(key).arr.push(e)});
   let groups=[...grouped.values()];groups.forEach(g=>{g.td=type==='out'?tripTeardown(g.arr.map(e=>e.m)):'';g.late=isOverdue(g.td)});if(type==='out')groups.sort((a,b)=>(b.late-a.late)||String(a.td||'9').localeCompare(String(b.td||'9')));
-  $('content').innerHTML=groups.length?groups.map(({place,trip,arr,td,late})=>'<details class="outcard'+(late?' late':'')+'"><summary class="outhead"><div><div class="outtitle">'+esc(place)+'</div><div class="outmeta">'+(type==='out'?'Выезд':'Стационар')+' · '+mergeRows(arr).length+' '+plural(mergeRows(arr).length,'позиция','позиции','позиций')+(arr[0].m.person?' · оформил: '+esc(arr[0].m.person):'')+'</div>'+(type==='out'&&venueFor(arr.map(e=>e.m))?'<div class="vline">'+venueLine(venueFor(arr.map(e=>e.m)))+'</div>':'')+(type==='out'?'<div class="tdline">'+(td?'Демонтаж: '+esc(fmtDT(td)):'Время демонтажа не указано')+' <button class="linkbtn" data-trip-td="'+esc(trip)+'">изменить</button></div>'+(late?'<div class="latewarn">Не возвращено: демонтаж закончился '+hoursAgo(td)+' назад</div>':''):'')+'</div>'+'<span class="btns">'+(type==='out'?'<button class="action" data-trip-add="'+esc(trip)+'">＋ Довезти</button><button class="action primary" data-trip-return="'+esc(trip)+'">Вернулось на базу</button>':'<button class="action" data-fixed-add="'+esc(place)+'">＋ Добавить</button><button class="action primary" data-fixed-return="'+esc(place)+'">Снять всё с точки</button>')+'</span></summary>'+mergeRows(arr).map(e=>{let g=esc(type==='out'?trip:place);return '<div class="outrow"><span><b>'+esc(e.x.name)+'</b><div class="desc">'+(e.x.size?esc(e.x.size)+' · ':'')+e.qty+' '+esc(e.x.unit)+'</div></span>'+(type==='out'?'<span class="outtools"><button data-partial="'+e.x.id+'" data-grp="'+g+'">Принять часть</button><button data-fault="'+e.x.id+'" data-grp="'+g+'">Неисправно</button></span>':'<button class="action" data-remove-fixed="'+e.x.id+'" data-grp="'+g+'">Снять с точки</button>')+'</div>'}).join('')+'</details>').join(''):'<div class="empty">Здесь пока ничего нет</div>';
+  $('content').innerHTML=groups.length?groups.map(({place,trip,arr,td,late})=>'<details class="outcard'+(late?' late':'')+'"><summary class="outhead"><div><div class="outtitle">'+esc(place)+'</div><div class="outmeta">'+(type==='out'?'Выезд':'Стационар')+' · '+mergeRows(arr).length+' '+plural(mergeRows(arr).length,'позиция','позиции','позиций')+(arr[0].m.person?' · оформил: '+esc(arr[0].m.person):'')+'</div>'+(type==='out'&&venueFor(arr.map(e=>e.m))?'<div class="vline">'+venueLine(venueFor(arr.map(e=>e.m)))+'</div>':'')+(type==='out'?'<div class="tdline">'+(td?'Демонтаж: '+esc(fmtDT(td)):'Время демонтажа не указано')+' <button class="linkbtn" data-trip-td="'+esc(trip)+'">изменить</button></div><button class="linkbtn" data-trip-text="'+esc(trip)+'">Список текстом</button>'+(late?'<div class="latewarn">Не возвращено: демонтаж закончился '+hoursAgo(td)+' назад</div>':''):'')+'</div>'+'<span class="btns">'+(type==='out'?'<button class="action" data-trip-add="'+esc(trip)+'">＋ Довезти</button><button class="action primary" data-trip-return="'+esc(trip)+'">Вернулось на базу</button>':'<button class="action" data-fixed-add="'+esc(place)+'">＋ Добавить</button><button class="action primary" data-fixed-return="'+esc(place)+'">Снять всё с точки</button>')+'</span></summary>'+mergeRows(arr).map(e=>{let g=esc(type==='out'?trip:place);return '<div class="outrow"><span><b>'+esc(e.x.name)+'</b><div class="desc">'+(e.x.size?esc(e.x.size)+' · ':'')+e.qty+' '+esc(e.x.unit)+'</div></span>'+(type==='out'?'<span class="outtools"><button data-partial="'+e.x.id+'" data-grp="'+g+'">Принять часть</button><button data-fault="'+e.x.id+'" data-grp="'+g+'">Неисправно</button></span>':'<button class="action" data-remove-fixed="'+e.x.id+'" data-grp="'+g+'">Снять с точки</button>')+'</div>'}).join('')+'</details>').join(''):'<div class="empty">Здесь пока ничего нет</div>';
 
   document.querySelectorAll('[data-trip-td]').forEach(btn=>btn.onclick=ev=>{ev.preventDefault();ev.stopPropagation();let trip=btn.dataset.tripTd,ms=db.items.flatMap(x=>moveRows(x,'out')).filter(m=>(m.tripId||m.id)===trip),ids=db.items.filter(x=>moveRows(x,'out').some(m=>(m.tripId||m.id)===trip)).map(x=>x.id);if(!ms.length)return;
     show('<button class="x" id="close">×</button><h2>Время демонтажа</h2><p>'+esc(ms[0].place)+'</p><form id="tdForm"><div class="field"><label>Демонтаж закончится</label><input type="datetime-local" id="tdInput" required value="'+toLocalInput(tripTeardown(ms))+'"></div><div class="foot"><button class="action" type="button" id="cancel">Отмена</button><button class="action primary">Сохранить</button></div></form>');
     $('tdForm').onsubmit=async e=>{e.preventDefault();let td=new Date($('tdInput').value);if(isNaN(td))return toast('Укажите дату и время');let iso=td.toISOString();
       let ok=await commit(ids,ctx=>{let first=null;ids.forEach(id=>{let x=ctx.get(id);x.moves.forEach(m=>{if(m.type==='out'&&(m.tripId||m.id)===trip){m.teardownAt=iso;first=first||[x,m]}})});if(!first)fail('Этот выезд уже закрыт');ctx.log(first[0],'демонтаж изменён',0,first[1].place,staffName(store.user?.email)||first[1].person,fmtDT(iso))},'Время демонтажа сохранено');if(ok)hide()}});
+  document.querySelectorAll('[data-trip-text]').forEach(btn=>btn.onclick=ev=>{ev.preventDefault();ev.stopPropagation();let g=groups.find(z=>z.trip===btn.dataset.tripText);if(!g)return;let arr=db.items.flatMap(x=>moveRows(x,'out').filter(m=>(m.tripId||m.id)===g.trip).map(m=>({x,m})));shareText('Список выезда',rowsText(g.place+(g.td?'\nДемонтаж: '+fmtDT(g.td):''),mergeRows(arr)),true)});
   document.querySelectorAll('[data-trip-add]').forEach(btn=>btn.onclick=ev=>{ev.preventDefault();ev.stopPropagation();let t=btn.dataset.tripAdd,m=db.items.flatMap(x=>moveRows(x,'out')).find(m=>(m.tripId||m.id)===t);if(m)startAdd({kind:'trip',key:t,place:m.place,person:m.person})});
   document.querySelectorAll('[data-fixed-add]').forEach(btn=>btn.onclick=ev=>{ev.preventDefault();ev.stopPropagation();let p=btn.dataset.fixedAdd;startAdd({kind:'station',key:p,place:p})});
   document.querySelectorAll('[data-trip-return]').forEach(btn=>btn.onclick=ev=>{ev.preventDefault();ev.stopPropagation();returnModal(btn.dataset.tripReturn)});
@@ -614,6 +622,94 @@ async function statsModal(days){
   document.querySelectorAll('#statDays input').forEach(r=>r.onchange=()=>statsModal(+r.value));
 }
 
+/* ---------- задачи ---------- */
+// tasks/{id}: {title,text,assignees:[email] (пусто = всем),due:'YYYY-MM-DD',createdBy,createdAt,status:'open'|'done',doneBy,doneAt,pushPending}.
+// Пишет и удаляет админ, сотрудник отмечает выполнение. pushPending снимает tools/notify_tasks.py после отправки пуша.
+const myEmail=()=>String(store.user?.email||'').toLowerCase();
+const taskWho=t=>Array.isArray(t.assignees)?t.assignees:[];
+const taskMine=t=>!store.user||!taskWho(t).length||taskWho(t).includes(myEmail());
+const taskOpen=t=>t.status!=='done';
+const taskLate=t=>taskOpen(t)&&t.due&&t.due<todayISO();
+const openTasks=()=>(db.tasks||[]).filter(t=>taskOpen(t)&&taskMine(t));
+const staffList=()=>(store.staff||[]).map(e=>({email:e,name:staffName(e)})).sort((a,b)=>a.name.localeCompare(b.name,'ru'));
+const taskWhoText=t=>taskWho(t).length?taskWho(t).map(staffName).join(', '):'всем';
+const taskTime=iso=>{let d=new Date(iso);return isNaN(d)?'':d.toLocaleString('ru-RU',{day:'2-digit',month:'2-digit',hour:'2-digit',minute:'2-digit'})};
+let taskFilter='';
+function taskText(t){return (taskOpen(t)?'':'[Готово] ')+t.title+(t.text?'\n'+t.text:'')+'\nКому: '+taskWhoText(t)+(t.due?' · срок '+fmtDate(t.due):'')}
+function taskStatusLine(t){
+  if(!taskOpen(t))return 'Выполнено'+(t.doneBy?': '+esc(staffName(t.doneBy)):'')+(t.doneAt?' · '+esc(taskTime(t.doneAt)):'');
+  if(!store.isAdmin||store.mode!=='cloud')return '';
+  return t.pushPending?'Уведомление отправляется…':t.pushSent>0?'Уведомление отправлено · устройств: '+t.pushSent:t.pushSent===0?'Уведомление не дошло: у получателей не включён колокольчик':'';
+}
+function renderTasks(q){
+  let f=taskFilter||(store.isAdmin?'all':'mine'),all=db.tasks||[];
+  let list=all.filter(t=>(f==='done'?!taskOpen(t):taskOpen(t)&&(f==='all'||taskMine(t)))&&[t.title,t.text,taskWhoText(t)].join(' ').toLowerCase().includes(q));
+  list=list.slice().sort((a,b)=>f==='done'?String(b.doneAt||'').localeCompare(String(a.doneAt||'')):String(a.due||'9').localeCompare(String(b.due||'9'))||String(b.createdAt).localeCompare(String(a.createdAt)));
+  $('content').innerHTML='<div class="taskbar"><div class="seg">'+[['mine','Мои'],['all','Все'],['done','Готово']].map(([v,l])=>'<label><input type="radio" name="tf" value="'+v+'"'+(v===f?' checked':'')+'><span>'+l+'</span></label>').join('')+'</div>'+(list.length?'<button type="button" class="action small" id="tasksText">Текстом</button>':'')+'</div>'
+    +(list.length?list.map(t=>'<section class="outcard task'+(taskLate(t)?' late':'')+(taskOpen(t)?'':' done')+'"><div class="outtitle">'+esc(t.title)+'</div>'+(t.text?'<div class="tasktext">'+esc(t.text)+'</div>':'')
+      +'<div class="outmeta">Кому: '+esc(taskWhoText(t))+(t.createdBy?' · от: '+esc(staffName(t.createdBy)):'')+(t.createdAt?' · '+esc(taskTime(t.createdAt)):'')+'</div>'
+      +(t.due?'<div class="'+(taskLate(t)?'latewarn':'tdline')+'">Срок: '+fmtDate(t.due)+(taskLate(t)?' · просрочено':'')+'</div>':'')
+      +(taskStatusLine(t)?'<div class="tdline">'+taskStatusLine(t)+'</div>':'')
+      +'<div class="taskbtns">'+(store.isAdmin||taskMine(t)?'<button class="action'+(taskOpen(t)?' primary':'')+'" data-task-done="'+esc(t.id)+'">'+(taskOpen(t)?'Выполнено':'Вернуть в работу')+'</button>':'')+'<button class="action" data-task-text="'+esc(t.id)+'">Текстом</button>'+(store.isAdmin?'<button class="action" data-task-edit="'+esc(t.id)+'">Изменить</button>':'')+'</div></section>').join('')
+    :'<div class="empty">'+(q?'Задача не найдена':f==='done'?'Выполненных задач пока нет':'Задач нет'+(store.isAdmin?'. Нажмите «＋», чтобы написать задачу сотрудникам.':''))+'</div>');
+  document.querySelectorAll('input[name=tf]').forEach(r=>r.onchange=()=>{taskFilter=r.value;render()});
+  let byId=id=>(db.tasks||[]).find(t=>t.id===id);
+  if($('tasksText'))$('tasksText').onclick=()=>shareText('Задачи',list.map((t,i)=>(i+1)+'. '+taskText(t)).join('\n\n'));
+  document.querySelectorAll('[data-task-text]').forEach(b=>b.onclick=()=>{let t=byId(b.dataset.taskText);if(t)shareText('Задача',taskText(t))});
+  document.querySelectorAll('[data-task-edit]').forEach(b=>b.onclick=()=>taskModal(b.dataset.taskEdit));
+  document.querySelectorAll('[data-task-done]').forEach(b=>b.onclick=async()=>{let t=byId(b.dataset.taskDone);if(!t)return;let done=taskOpen(t);b.disabled=true;
+    try{await api().updateTask(t.id,done?{status:'done',doneBy:myEmail(),doneAt:new Date().toISOString()}:{status:'open',doneBy:'',doneAt:''});toast(done?'Задача выполнена':'Задача снова в работе')}catch(err){console.error(err);b.disabled=false;toast(errText(err))}});
+}
+function taskModal(id,preText){
+  if(adminOnly())return;
+  let t=id?(db.tasks||[]).find(z=>z.id===id):null;if(id&&!t)return;
+  let who=t?taskWho(t):[],people=staffList(),picked=pickedRows().length;
+  who.forEach(e=>{if(!people.some(p=>p.email===e))people.push({email:e,name:staffName(e)})});
+  show('<button class="x" id="close">×</button><h2>'+(t?'Изменить задачу':'Новая задача')+'</h2><form id="taskForm"><div class="field"><label>Что сделать</label><input name="title" required maxlength="160" value="'+esc(t?.title||'')+'" placeholder="Например: собрать щиты на Rixos"></div><div class="field"><label>Подробности</label><textarea name="text" rows="5" maxlength="4000" placeholder="Можно оставить пустым">'+esc(t?.text||preText||'')+'</textarea>'+(picked&&!preText?'<button type="button" class="action small" id="taskPick" style="margin-top:6px">＋ Вставить отобранное ('+picked+')</button>':'')+'</div>'
+    +(people.length?'<div class="field"><label>Кому</label><div class="whochips"><label><input type="checkbox" id="whoAll"'+(who.length?'':' checked')+'><span>Всем</span></label>'+people.map(p=>'<label><input type="checkbox" name="who" value="'+esc(p.email)+'"'+(who.includes(p.email)?' checked':'')+'><span>'+esc(p.name)+'</span></label>').join('')+'</div></div>':'')
+    +'<div class="field"><label>Срок (необязательно)</label><input type="date" name="due" value="'+esc(t?.due||'')+'"></div><div class="foot">'+(t?'<button class="action danger" type="button" id="taskDel">Удалить</button>':'')+'<button class="action" type="button" id="cancel">Отмена</button><button class="action primary" id="taskSave">'+(t?'Сохранить':'Отправить')+'</button></div></form>');
+  let boxes=[...document.querySelectorAll('#taskForm input[name=who]')],all=$('whoAll');
+  boxes.forEach(b=>b.onchange=()=>{all.checked=!boxes.some(x=>x.checked)});
+  if(all)all.onchange=()=>{if(all.checked)boxes.forEach(b=>b.checked=false);else all.checked=!boxes.some(x=>x.checked)};
+  if($('taskPick'))$('taskPick').onclick=()=>{let ta=document.querySelector('#taskForm textarea');ta.value=(ta.value.trim()?ta.value.trim()+'\n\n':'')+pickedText();$('taskPick').remove()};
+  $('taskForm').onsubmit=async e=>{e.preventDefault();let d=Object.fromEntries(new FormData(e.target)),title=d.title.trim();if(!title)return toast('Напишите, что сделать');
+    let f={title,text:d.text.trim(),assignees:boxes.filter(b=>b.checked).map(b=>b.value),due:d.due||''};
+    let changed=!t||t.title!==f.title||t.text!==f.text||t.due!==f.due||JSON.stringify(taskWho(t).slice().sort())!==JSON.stringify(f.assignees.slice().sort());
+    if(!changed)return hide();
+    $('taskSave').disabled=true;
+    try{if(t)await api().updateTask(t.id,{...f,...(taskOpen(t)?{pushPending:true}:{})});
+      else await api().createTask({id:'t-'+Date.now().toString(36)+'-'+Math.random().toString(36).slice(2,7),...f,status:'open',doneBy:'',doneAt:'',createdBy:myEmail(),createdAt:new Date().toISOString(),pushPending:true});
+      hide();toast(t?'Задача сохранена':'Задача отправлена');if(screen!=='Задачи'){screen='Задачи';render();window.scrollTo(0,0)}
+    }catch(err){console.error(err);toast(errText(err))}finally{if($('taskSave'))$('taskSave').disabled=false}};
+  if($('taskDel'))$('taskDel').onclick=async()=>{if(!confirm('Удалить задачу «'+t.title+'»?'))return;try{await api().deleteTask(t.id);hide();toast('Задача удалена')}catch(err){console.error(err);toast(errText(err))}};
+}
+// Пока приложение открыто, новая задача видна сразу (без ожидания пуша).
+function announceTasks(){
+  let key=KP+'-tasks-seen-'+myEmail(),seen='';try{seen=localStorage.getItem(key)||''}catch(err){}
+  let max=(db.tasks||[]).reduce((m,t)=>String(t.createdAt||'')>m?String(t.createdAt):m,seen);
+  let fresh=seen?openTasks().filter(t=>String(t.createdAt||'')>seen&&t.createdBy!==myEmail()):[];
+  try{localStorage.setItem(key,max||new Date().toISOString())}catch(err){}
+  if(fresh.length&&screen!=='Задачи')toast(fresh.length===1?'Новая задача: '+fresh[0].title:'Новых задач: '+fresh.length,{label:'Открыть',run:()=>goTasks()});
+}
+function goTasks(){screen='Задачи';render();window.scrollTo(0,0)}
+function readHash(){if(location.hash!=='#tasks')return;try{history.replaceState(null,'',location.pathname+location.search)}catch(err){}hide();goTasks()}
+
+/* ---------- списки текстом ---------- */
+const pickedRows=()=>Object.entries(drafts).map(([id,n])=>({x:db.items.find(x=>String(x.id)===id),qty:Number(n)})).filter(r=>r.x&&r.qty>0);
+// Строки {x,qty} → текст по категориям, в том же порядке, что на складе.
+function rowsText(title,rows){
+  let cats=[...new Set([...CAT_ORDER,...db.items.map(i=>i.cat)])].filter(c=>rows.some(r=>r.x.cat===c));
+  return title+'\n'+cats.map(c=>{let order=orderedCategory(c,db.items);return '\n'+c+':\n'+rows.filter(r=>r.x.cat===c).sort((a,b)=>order.indexOf(a.x)-order.indexOf(b.x)).map(r=>'• '+r.x.name+(r.x.size?' ('+r.x.size+')':'')+' — '+r.qty+' '+r.x.unit).join('\n')}).join('\n')+'\n\nВсего позиций: '+rows.length;
+}
+const pickedText=()=>rowsText('Список оборудования'+(addTarget?' · довоз на «'+addTarget.place+'»':''),pickedRows());
+function shareText(title,text,toTask){
+  show('<button class="x" id="close">×</button><h2>'+esc(title)+'</h2><p>Текст можно поправить перед отправкой.</p><div class="field"><textarea id="shareArea" rows="12">'+esc(text)+'</textarea></div><div class="foot sharefoot">'+(toTask&&store.isAdmin?'<button class="action" type="button" id="shareTask">В задачу</button>':'')+(navigator.share?'<button class="action" type="button" id="shareSend">Отправить</button>':'')+'<button class="action primary" type="button" id="shareCopy">Скопировать</button></div>');
+  let ta=$('shareArea');
+  $('shareCopy').onclick=async()=>{let ok=false;try{await navigator.clipboard.writeText(ta.value);ok=true}catch(err){ta.focus();ta.select();try{ok=document.execCommand('copy')}catch(e){}}toast(ok?'Скопировано':'Не получилось — выделите текст и скопируйте вручную')};
+  if($('shareSend'))$('shareSend').onclick=()=>navigator.share({text:ta.value}).catch(err=>{if(err.name!=='AbortError')toast('Не удалось отправить — скопируйте текст')});
+  if($('shareTask'))$('shareTask').onclick=()=>taskModal(null,ta.value.trim());
+}
+
 /* ---------- push notifications ---------- */
 const BELL='<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M6 8a6 6 0 1 1 12 0c0 7 3 9 3 9H3s3-2 3-9"/><path d="M10.3 21a1.94 1.94 0 0 0 3.4 0"/></svg>';
 function pushOn(){try{return !!(window.Notification&&Notification.permission==='granted'&&localStorage.getItem('sklad-push'))}catch(err){return false}}
@@ -677,7 +773,7 @@ $('restoreFile').onchange=async e=>{let f=e.target.files?.[0];if(!f)return;if(ad
   try{
     let payload=JSON.parse(await f.text()),incoming=payload?.app==='rental-stock'&&payload.version===1?payload.db:null;
     if(!incoming||!Array.isArray(incoming.items)||!Array.isArray(incoming.events)||incoming.items.some(x=>!Number.isInteger(+x.id)||!Number.isInteger(+x.qty)||+x.qty<0||!Array.isArray(x.moves)||!Array.isArray(x.fixed)))throw Error('invalid backup');
-    let nd={items:incoming.items.map(normalizeItem),events:incoming.events,points:Array.isArray(incoming.points)?incoming.points:[],venues:Array.isArray(incoming.venues)?incoming.venues:[],manualOrder:incoming.manualOrder||{},migratedFromV1:true,clarifiedIncoming:true,movementModelV1:true};dedupeMoveIds(nd.items);
+    let nd={items:incoming.items.map(normalizeItem),events:incoming.events,points:Array.isArray(incoming.points)?incoming.points:[],...(Array.isArray(incoming.tasks)?{tasks:incoming.tasks}:{}),venues:Array.isArray(incoming.venues)?incoming.venues:[],manualOrder:incoming.manualOrder||{},migratedFromV1:true,clarifiedIncoming:true,movementModelV1:true};dedupeMoveIds(nd.items);
     let cloud=store.mode==='cloud',empty=!db.items.length;
     if(!confirm(empty?'Загрузить '+nd.items.length+' позиций из резервной копии?':'Заменить текущие данные склада'+(cloud?' для ВСЕХ сотрудников':'')+' содержимым резервной копии ('+nd.items.length+' позиций)?'+(cloud?'\n\nПеред заменой текущие данные будут скачаны отдельным файлом.':'')))return;
     if(cloud&&!empty)downloadBackup('sklad-before-restore');
@@ -699,6 +795,7 @@ const NAV_ICONS={'Склад':NI('<path d="M3 8.5 12 4l9 4.5v10.5H3z"/><path d="
  'Стационар':NI('<path d="M4 20V6l8-3 8 3v14"/><path d="M9 20v-5h6v5M8 9h2M14 9h2M8 12h2M14 12h2"/>'),
  'Ремонт':NI('<path d="M14.5 6.5a4 4 0 0 0-5.3 5.3L4 17l3 3 5.2-5.2a4 4 0 0 0 5.3-5.3l-2.4 2.4-2.6-.6-.6-2.6z"/>'),
  'Точки':NI('<path d="M12 21s-7-6.2-7-11.5a7 7 0 0 1 14 0C19 14.8 12 21 12 21z"/><circle cx="12" cy="9.5" r="2.5"/>')};
+NAV_ICONS['Задачи']=NI('<path d="M9 4h6v3H9zM9 5.5H5.5V20h13V5.5H15"/><path d="m8.5 13.5 2.3 2.3 4.7-4.8"/>');
 const NAV_SHORT={'На выезде':'Выезды'};
 // Карточки с цифрами тоже переключают раздел.
 [['sumStock','Склад'],['sumOut','На выезде'],['sumFixed','Стационар']].forEach(([id,sc])=>{let c=$(id).closest('.sum');c.dataset.go=sc;c.setAttribute('role','button');c.tabIndex=0;c.onclick=()=>{if(store.mode==='cloud'&&!store.itemsLoaded)return;if(screen!==sc){screen=sc;render();window.scrollTo(0,0)}}});
@@ -730,6 +827,10 @@ if(cfg&&cfg.apiKey&&!/ВСТАВЬТЕ/.test(cfg.apiKey)){
   store.mode='cloud';render();
   initCloud(cfg).then(c=>{store.cloud=c}).catch(err=>{console.error(err);store.error='Проверьте интернет и обновите страницу.';render()});
 }else{
-  db=loadLocal();saveLocal();render();
+  db=loadLocal();saveLocal();
+  if(window.SKLAD_TEST){store.staff=['s1','s2','s3','s4'];store.names={s1:'Сотрудник 1',s2:'Сотрудник 2',s3:'Сотрудник 3',s4:'Сотрудник 4'}}
+  render();
 }
+readHash();window.addEventListener('hashchange',readHash);
+if('serviceWorker' in navigator)navigator.serviceWorker.addEventListener('message',e=>{if(e.data&&e.data.go==='tasks'){hide();goTasks()}});
 if('serviceWorker' in navigator&&location.protocol==='https:')navigator.serviceWorker.register('sw.js').catch(()=>{});

@@ -38,6 +38,16 @@ service cloud.firestore {
       allow read, create, update: if staff();
       allow delete: if admin();
     }
+    // Задачи: пишет и удаляет админ; получатель (пустой список = все) отмечает выполнение от своего имени.
+    match /tasks/{taskId} {
+      allow read: if staff();
+      allow create, delete: if admin();
+      allow update: if admin() || (staff()
+        && onlyChanged(['status', 'doneBy', 'doneAt'])
+        && (resource.data.assignees.size() == 0 || request.auth.token.email.lower() in resource.data.assignees)
+        && request.resource.data.status in ['open', 'done']
+        && request.resource.data.doneBy in ['', request.auth.token.email.lower()]);
+    }
     // Устройства для пуш-напоминаний: сотрудник записывает только свой токен, читать список нельзя.
     match /pushTokens/{tokenId} {
       allow create, update: if staff() && request.resource.data.email == request.auth.token.email.lower();
