@@ -1,0 +1,29 @@
+name: Уведомления о задачах
+
+on:
+  schedule:
+    - cron: '*/5 * * * *'   # GitHub может запускать с задержкой 5–20 минут
+  workflow_dispatch: {}
+
+permissions:
+  contents: read
+
+concurrency:
+  group: tasks
+  cancel-in-progress: false
+
+jobs:
+  tasks:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - run: pip install --quiet google-auth requests
+      - name: Отправить уведомления о задачах
+        run: python tools/notify_tasks.py
+        env:
+          FIREBASE_SA: ${{ secrets.FIREBASE_SA }}
+          SITE_URL: https://alikotudinov2001-pixel.github.io/Alt-Electric-Sklad/

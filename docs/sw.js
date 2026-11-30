@@ -1,6 +1,6 @@
 // Network-first: always try the fresh app, fall back to the cached copy when offline.
 // Firebase traffic is never cached here (Firestore keeps its own offline cache).
-const CACHE = 'sklad-v15';
+const CACHE = 'sklad-v16';
 const SHELL = ['./', 'index.html', 'firebase-config.js', 'manifest.webmanifest', 'icon-192.png', 'icon-180.png'];
 self.addEventListener('install', e => { e.waitUntil(caches.open(CACHE).then(c => c.addAll(SHELL)).then(() => self.skipWaiting())); });
 self.addEventListener('activate', e => { e.waitUntil(caches.keys().then(ks => Promise.all(ks.filter(k => k !== CACHE).map(k => caches.delete(k)))).then(() => self.clients.claim())); });
@@ -23,7 +23,7 @@ self.addEventListener('notificationclick', e => {
   e.notification.close();
   const url = (e.notification.data && e.notification.data.url) || './';
   e.waitUntil(clients.matchAll({ type: 'window', includeUncontrolled: true }).then(cs => {
-    for (const c of cs) { if ('focus' in c) { c.navigate && c.navigate(url).catch(() => {}); return c.focus(); } }
+    for (const c of cs) { if ('focus' in c) { if (url.includes('#tasks')) c.postMessage({ go: 'tasks' }); else c.navigate && c.navigate(url).catch(() => {}); return c.focus(); } }
     return clients.openWindow(url);
   }));
 });
