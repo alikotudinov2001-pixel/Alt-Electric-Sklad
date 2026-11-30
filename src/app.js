@@ -184,7 +184,7 @@ async function initCloud(cfg){
       let keep=new Set(nd.items.map(x=>String(x.id))),ops=[];
       db.items.map(x=>String(x.id)).filter(id=>!keep.has(id)).forEach(id=>ops.push(b=>b.delete(itemRef(id))));
       nd.items.forEach(x=>ops.push(b=>b.set(itemRef(x.id),clone(x))));
-      ops.push(b=>b.set(metaRef,{points:nd.points||[],manualOrder:nd.manualOrder||{}}));
+      ops.push(b=>b.set(metaRef,{points:nd.points||[],manualOrder:nd.manualOrder||{},...(db.calcNorms?{calcNorms:clone(db.calcNorms)}:{})}));
       let evs=(nd.events||[]).slice(0,300).reverse(),now=Date.now();
       evs.forEach((e,i)=>ops.push(b=>b.set(fs.doc(eventsCol),{...clone(e),imported:true,ts:fs.Timestamp.fromMillis(e.ts||now-(evs.length-i)*1000)})));
       ops.push(b=>b.set(fs.doc(eventsCol),{id:'event-'+uid(),at:new Date().toLocaleString('ru-RU'),name:'Вся база',qty:nd.items.length,place:'',person:'',action:action||'загрузка данных',note:'',by:store.user?.email||'',ts:fs.serverTimestamp()}));
