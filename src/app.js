@@ -167,7 +167,7 @@ async function initCloud(cfg){
     async deleteVenue(id){await fs.deleteDoc(fs.doc(fdb,'venues',id))},
     async loadItemEvents(id){let s=await fs.getDocs(fs.query(eventsCol,fs.where('itemId','==',id),fs.limit(60)));return s.docs.map(d=>{let e=d.data({serverTimestamps:'estimate'});return {...e,ts:e.ts&&e.ts.toMillis?e.ts.toMillis():(e.clientTs||0)}}).sort((a,b)=>b.ts-a.ts)},
     async loadEventsSince(ms){let s=await fs.getDocs(fs.query(eventsCol,fs.where('ts','>=',fs.Timestamp.fromMillis(ms)),fs.orderBy('ts','desc'),fs.limit(3000)));return s.docs.map(d=>{let e=d.data({serverTimestamps:'estimate'});return {...e,ts:e.ts&&e.ts.toMillis?e.ts.toMillis():(e.clientTs||0)}})},
-    async loadEvents(){let s=await fs.getDocs(fs.query(eventsCol,fs.orderBy('ts','desc'),fs.limit(200)));return s.docs.map(d=>{let e=d.data({serverTimestamps:'estimate'});return {...e,ts:e.ts&&e.ts.toMillis?e.ts.toMillis():(e.clientTs||0)}})},
+    async loadEvents(){let s=await fs.getDocs(fs.query(eventsCol,fs.orderBy('ts','desc'),fs.limit(HIST_LIMIT)));return s.docs.map(d=>{let e=d.data({serverTimestamps:'estimate'});return {...e,ts:e.ts&&e.ts.toMillis?e.ts.toMillis():(e.clientTs||0)}})},
     async commit(ids,fn){
       if(!navigator.onLine)fail('Нет интернета — операция не сохранена');
       let res=null;
@@ -783,7 +783,38 @@ $('restoreFile').onchange=async e=>{let f=e.target.files?.[0];if(!f)return;if(ad
   finally{e.target.value=''}};
 $('search').oninput=()=>{$('searchClear').classList.toggle('on',!!$('search').value);render()};
 $('searchClear').onclick=()=>{$('search').value='';$('searchClear').classList.remove('on');render();$('search').focus()};
-function showHistory(events){show(`<button class="x" id="close">×</button><h2>История</h2><p>Выдачи, возвраты и изменения${events.length>=200?' · последние 200 записей':''}</p>${events.length?events.slice(0,200).map(e=>`<div class="outrow"><span><b>${esc(e.name)}</b><div class="desc">${esc(e.action)}${e.place?' · '+esc(e.place):''} · ${esc(e.qty)} · ${esc(fmtTime(e))}${e.person?' · оформил: '+esc(e.person):''}${e.by&&staffName(e.by).toLowerCase()!==String(e.person||'').toLowerCase()&&loginName(e.by).toLowerCase()!==String(e.person||'').toLowerCase()?' · '+esc(staffName(e.by)):''}${e.note?' · '+esc(e.note):''}</div></span></div>`).join(''):'<div class="empty">Записей пока нет</div>'}<div class="foot"><button class="action" id="cancel">Закрыть</button></div>`)}
+// История по операциям: одна выдача/возврат = точка, дата и выпадающий список оборудования.
+// Позиции одной операции пишутся одновременно; возвраты по одной штуке на ту же точку склеиваем, если между ними до 10 минут.
+const HIST_LIMIT=500;
+function groupHistory(events){
+  let out=[];
+  events.forEach(e=>{let g=out[out.length-1],who=(e.person||e.by||'').toLowerCase(),t=+e.ts||0;
+    let gap=!e.place||['выезд','довоз','стационар'].includes(e.action)?3e3:6e5;
+    let same=g&&g.action===e.action&&g.place===(e.place||'')&&g.who===who&&(t&&g.last?Math.abs(g.last-t)<=gap:e.at&&e.at===g.rows[0].at);
+    if(same){g.rows.push(e);g.last=t}else out.push({action:e.action||'',place:e.place||'',who,last:t,rows:[e]})});
+  return out;
+}
+const histName=e=>{let x=e.itemId!=null?db.items.find(i=>i.id===+e.itemId):null;return {name:e.name||'',size:x&&x.name===e.name?x.size:'',unit:x?x.unit:''}};
+function histWho(e){let by=e.by?staffName(e.by):'',p=e.person||'';if(!p)return by;return by&&by.toLowerCase()!==p.toLowerCase()&&loginName(e.by).toLowerCase()!==p.toLowerCase()?p+' · записал: '+by:p}
+function histGroupHtml(g){
+  let e=g.rows[0],merged=new Map;
+  g.rows.forEach(r=>{let k=(r.itemId??r.name)+'|'+(r.note||''),m=merged.get(k);if(m)m.qty+=+r.qty||0;else merged.set(k,{...histName(r),qty:+r.qty||0,note:r.note||''})});
+  let rows=[...merged.values()],act=g.action.charAt(0).toUpperCase()+g.action.slice(1),meta=[fmtTime(e).replace(/(\d\d:\d\d):\d\d$/,'$1'),histWho(e)].filter(Boolean).map(esc).join(' · ');
+  let qty=r=>r.qty?r.qty+(r.unit?' '+esc(r.unit):''):'';
+  // Без точки (правка позиции, проверка) или без количества (перенос демонтажа) раскрывать нечего — обычная строка.
+  if(!g.place||rows.every(r=>!r.qty)){let r=rows[0];return '<div class="histop plain"><div class="histhead"><b>'+esc(g.place||r.name+(r.size?' ('+r.size+')':''))+'</b><span class="histact">'+esc(act)+(qty(r)&&!g.place?' · '+qty(r):'')+'</span><small>'+meta+(r.note?' · '+esc(r.note):'')+'</small></div></div>'}
+  return '<details class="histop"><summary><div class="histhead"><b>'+esc(g.place)+'</b><span class="histact a-'+(g.action==='выезд'||g.action==='довоз'?'out':g.action==='стационар'?'fix':g.action==='неисправность'?'bad':'in')+'">'+esc(act)+'</span><small>'+meta+' · '+rows.length+' '+plural(rows.length,'позиция','позиции','позиций')+'</small></div></summary>'
+    +rows.map(r=>'<div class="wherow"><span><b>'+esc(r.name)+'</b>'+(r.size||r.note?'<small>'+[r.size,r.note].filter(Boolean).map(esc).join(' · ')+'</small>':'')+'</span><span class="whq">'+qty(r)+'</span></div>').join('')+'</details>';
+}
+function showHistory(events){
+  let groups=groupHistory(events.slice(0,HIST_LIMIT));
+  // Последняя группа могла обрезаться лимитом записей — неполный список не показываем.
+  if(events.length>=HIST_LIMIT&&groups.length>1)groups.pop();
+  show('<button class="x" id="close">×</button><h2>История</h2><p>Нажмите на точку, чтобы увидеть оборудование.'+(events.length>=HIST_LIMIT?' Показаны последние '+HIST_LIMIT+' записей.':'')+'</p>'+(groups.length?'<div class="field"><input id="histQ" placeholder="Найти точку или оборудование…" autocomplete="off"></div>':'')+'<div id="histList"></div><div class="foot"><button class="action" id="cancel">Закрыть</button></div>');
+  let draw=()=>{let q=($('histQ')?.value||'').toLowerCase().trim(),list=groups.filter(g=>!q||[g.place,g.action,...g.rows.map(r=>{let n=histName(r);return n.name+' '+n.size+' '+(r.person||'')})].join(' ').toLowerCase().includes(q));
+    $('histList').innerHTML=list.length?list.map(histGroupHtml).join(''):'<div class="empty">'+(q?'Ничего не найдено':'Записей пока нет')+'</div>'};
+  draw();if($('histQ'))$('histQ').oninput=draw;
+}
 $('history').onclick=async()=>{if(store.mode!=='cloud')return showHistory(db.events);show('<div class="empty">Загрузка истории…</div>');try{showHistory(await store.cloud.loadEvents())}catch(err){console.error(err);hide();toast(errText(err))}};
 
 /* ---------- theme ---------- */
