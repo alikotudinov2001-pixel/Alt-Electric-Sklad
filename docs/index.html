@@ -172,13 +172,18 @@ async function initCloud(cfg){
     signOut:()=>authM.signOut(auth),
     resetPassword:e=>authM.sendPasswordResetEmail(auth,e),
     // Пуш: подписка этого устройства (FCM) и запись токена в pushTokens, чтобы напоминание дошло тому, кто оформил выезд.
-    async registerPush(){
+    // force: выбросить старую подписку этого устройства (например, от прежней иконки) и получить новую.
+    async registerPush(force){
       let vapid=cfg.vapidKey||window.FIREBASE_VAPID_KEY;if(!vapid)throw new Error('уведомления ещё не настроены');
       let mm=await import(base+'firebase-messaging.js');if(!(await mm.isSupported()))throw new Error('браузер не поддерживает');
       let reg=await navigator.serviceWorker.register('sw.js');await navigator.serviceWorker.ready;
-      let token=await mm.getToken(mm.getMessaging(app),{vapidKey:vapid,serviceWorkerRegistration:reg});if(!token)throw new Error('нет токена');
+      let msg=mm.getMessaging(app),old='';try{old=localStorage.getItem('sklad-push')||''}catch(err){}
+      if(force){try{await mm.deleteToken(msg)}catch(err){console.warn('deleteToken',err)}try{let sub=await reg.pushManager.getSubscription();if(sub)await sub.unsubscribe()}catch(err){console.warn('unsubscribe',err)}}
+      let token=await mm.getToken(msg,{vapidKey:vapid,serviceWorkerRegistration:reg});if(!token)throw new Error('нет токена');
       await fs.setDoc(fs.doc(fdb,'pushTokens',token),{email:String(auth.currentUser.email||'').toLowerCase(),token,ua:navigator.userAgent.slice(0,180),ts:fs.serverTimestamp()});
-      try{localStorage.setItem('sklad-push',token)}catch(err){}return token},
+      try{localStorage.setItem('sklad-push',token)}catch(err){}
+      if(old&&old!==token)fs.deleteDoc(fs.doc(fdb,'pushTokens',old)).catch(err=>console.warn('old token',err));
+      return token},
     // История читается только по кнопке, чтобы не тратить бесплатный лимит чтений при каждом открытии.
     async saveVenue(v){await fs.setDoc(fs.doc(fdb,'venues',v.id),clone(v))},
     async deleteVenue(id){await fs.deleteDoc(fs.doc(fdb,'venues',id))},
@@ -269,7 +274,7 @@ function renderChrome(){
   $('userbox').innerHTML=cloud&&store.user?'<button class="themebtn'+(pushOn()?' on':'')+'" id="pushBtn" type="button" title="'+(pushOn()?'Уведомления включены':'Включить уведомления')+'">'+BELL+'</button>':'';
   $('menuUser').innerHTML=cloud&&store.user?'<div class="menuwho">'+esc(staffName(store.user.email))+(store.isAdmin?' · админ':'')+'</div><button class="action menuitem danger" id="logout" type="button">Выйти из аккаунта</button>':'';
   if($('menuChecks')){let n=store.mode!=='cloud'||store.itemsLoaded?checksDueCount():0;$('menuChecks').innerHTML='Проверки и ТО'+(n?' <em class="menucnt">'+n+'</em>':'');$('moreBtn').classList.toggle('dot',n>0)}
-  if($('pushBtn'))$('pushBtn').onclick=()=>pushOn()?toast('Уведомления на этом устройстве включены'):enableNotifications();
+  if($('pushBtn'))$('pushBtn').onclick=()=>pushOn()?checkPush():enableNotifications();
   if($('logout'))$('logout').onclick=()=>{if(confirm('Выйти из аккаунта на этом устройстве?'))store.cloud.signOut()};
   $('bottomnote').textContent=cloud?'Данные общие для всех сотрудников и обновляются автоматически.':'Данные хранятся только в этом браузере. Для общей работы откройте облачную версию приложения.';
 }
@@ -733,6 +738,17 @@ function shareText(title,text,toTask){
 /* ---------- push notifications ---------- */
 const BELL='<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M6 8a6 6 0 1 1 12 0c0 7 3 9 3 9H3s3-2 3-9"/><path d="M10.3 21a1.94 1.94 0 0 0 3.4 0"/></svg>';
 function pushOn(){try{return !!(window.Notification&&Notification.permission==='granted'&&localStorage.getItem('sklad-push'))}catch(err){return false}}
+// Зелёный колокольчик: заново подписать это устройство и показать пробное уведомление.
+async function checkPush(){
+  let head='<button class="x" id="close">×</button><h2>Проверка уведомлений</h2>';
+  show(head+'<div class="empty">Проверяем…</div>');
+  let lines=[],ok=true;
+  try{if(!navigator.onLine)throw new Error('нет интернета');await store.cloud.registerPush(true);lines.push(['Телефон подписан заново',true])}catch(err){console.error(err);ok=false;lines.push(['Не удалось подписать: '+(err.code||err.message),false])}
+  try{let reg=await navigator.serviceWorker.ready;await reg.showNotification('Проверка уведомлений',{body:'Если вы это видите, телефон показывает уведомления.',icon:'icon-192.png',badge:'icon-192.png',tag:'push-check'});lines.push(['Пробное уведомление отправлено',true])}catch(err){console.error(err);ok=false;lines.push(['Телефон не показал пробное уведомление: '+err.message,false])}
+  renderChrome();
+  show(head+lines.map(([t,good])=>'<div class="wherow"><span>'+esc(t)+'</span><span class="whq '+(good?'':'latetxt')+'">'+(good?'✓':'✕')+'</span></div>').join('')
+    +'<p style="margin-top:12px">'+(ok?'Если пробное уведомление не появилось, проверьте режим «Не беспокоить» или «Сон» и Настройки → Уведомления → это приложение. Если появилось, создайте задачу на себя: настоящее должно прийти примерно за 6 минут.':'Закройте приложение полностью, откройте снова и нажмите на колокольчик ещё раз.')+'</p><div class="foot"><button class="action primary" id="cancel">Понятно</button></div>');
+}
 async function enableNotifications(){
   let ios=/iP(hone|ad|od)/.test(navigator.userAgent),standalone=matchMedia('(display-mode: standalone)').matches||navigator.standalone;
   if(!('Notification' in window)||!('serviceWorker' in navigator)||!('PushManager' in window)){show('<button class="x" id="close">×</button><h2>Уведомления</h2><p>'+(ios&&!standalone?'На iPhone уведомления работают, только если приложение добавлено на экран «Домой». Нажмите «Поделиться» → «На экран „Домой“», откройте приложение с иконки и нажмите колокольчик ещё раз.':'Этот браузер не поддерживает уведомления. Откройте приложение в Chrome или Safari.')+'</p><div class="foot"><button class="action primary" id="cancel">Понятно</button></div>');return}
