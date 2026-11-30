@@ -58,10 +58,11 @@ service cloud.firestore {
     match /notified/{tripId} {
       allow read, write: if false;
     }
-    // История только дополняется: записи нельзя изменить или удалить из приложения.
+    // История дополняется сотрудниками, изменить записи нельзя никому, очистить может админ.
     match /events/{eventId} {
       allow read, create: if staff();
-      allow update, delete: if false;
+      allow update: if false;
+      allow delete: if admin();
     }
   }
 }

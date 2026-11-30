@@ -135,6 +135,8 @@ const local={
   async saveVenue(v){db.venues=db.venues||[];let i=db.venues.findIndex(z=>z.id===v.id);if(i>=0)db.venues[i]=v;else db.venues.push(v);saveLocal();render()},
   async deleteVenue(id){db.venues=(db.venues||[]).filter(z=>z.id!==id);saveLocal();render()},
   async saveNorms(n){db.calcNorms=n;saveLocal()},
+  async loadAllEvents(){return db.events},
+  async deleteEvents(list){let del=new Set(list);db.events=db.events.filter(e=>!del.has(e));saveLocal();render()},
   async createTask(t){db.tasks=[t,...(db.tasks||[])];saveLocal();render()},
   async updateTask(id,f){let t=(db.tasks||[]).find(z=>z.id===id);if(!t)fail('Задача уже удалена');Object.assign(t,f);saveLocal();render()},
   async deleteTask(id){db.tasks=(db.tasks||[]).filter(z=>z.id!==id);saveLocal();render()}
@@ -167,7 +169,10 @@ async function initCloud(cfg){
     async deleteVenue(id){await fs.deleteDoc(fs.doc(fdb,'venues',id))},
     async loadItemEvents(id){let s=await fs.getDocs(fs.query(eventsCol,fs.where('itemId','==',id),fs.limit(60)));return s.docs.map(d=>{let e=d.data({serverTimestamps:'estimate'});return {...e,ts:e.ts&&e.ts.toMillis?e.ts.toMillis():(e.clientTs||0)}}).sort((a,b)=>b.ts-a.ts)},
     async loadEventsSince(ms){let s=await fs.getDocs(fs.query(eventsCol,fs.where('ts','>=',fs.Timestamp.fromMillis(ms)),fs.orderBy('ts','desc'),fs.limit(3000)));return s.docs.map(d=>{let e=d.data({serverTimestamps:'estimate'});return {...e,ts:e.ts&&e.ts.toMillis?e.ts.toMillis():(e.clientTs||0)}})},
-    async loadEvents(){let s=await fs.getDocs(fs.query(eventsCol,fs.orderBy('ts','desc'),fs.limit(HIST_LIMIT)));return s.docs.map(d=>{let e=d.data({serverTimestamps:'estimate'});return {...e,ts:e.ts&&e.ts.toMillis?e.ts.toMillis():(e.clientTs||0)}})},
+    async loadEvents(){let s=await fs.getDocs(fs.query(eventsCol,fs.orderBy('ts','desc'),fs.limit(HIST_LIMIT)));return s.docs.map(d=>{let e=d.data({serverTimestamps:'estimate'});return {...e,_doc:d.id,ts:e.ts&&e.ts.toMillis?e.ts.toMillis():(e.clientTs||0)}})},
+    // Очистка истории (только админ, см. правила). _doc — id документа в базе.
+    async loadAllEvents(){if(!navigator.onLine)fail('Нет интернета');let s=await fs.getDocsFromServer(eventsCol);return s.docs.map(d=>{let e=d.data();return {...e,_doc:d.id,ts:e.ts&&e.ts.toMillis?e.ts.toMillis():(e.clientTs||0)}})},
+    async deleteEvents(list){if(!navigator.onLine)fail('Нет интернета');for(let i=0;i<list.length;i+=400){let b=fs.writeBatch(fdb);list.slice(i,i+400).forEach(e=>b.delete(fs.doc(eventsCol,e._doc)));await b.commit()}},
     async commit(ids,fn){
       if(!navigator.onLine)fail('Нет интернета — операция не сохранена');
       let res=null;
@@ -796,24 +801,43 @@ function groupHistory(events){
 }
 const histName=e=>{let x=e.itemId!=null?db.items.find(i=>i.id===+e.itemId):null;return {name:e.name||'',size:x&&x.name===e.name?x.size:'',unit:x?x.unit:''}};
 function histWho(e){let by=e.by?staffName(e.by):'',p=e.person||'';if(!p)return by;return by&&by.toLowerCase()!==p.toLowerCase()&&loginName(e.by).toLowerCase()!==p.toLowerCase()?p+' · записал: '+by:p}
-function histGroupHtml(g){
+function histGroupHtml(g,i){
+  let del=store.isAdmin?'<button type="button" class="linkbtn histdel" data-hist-del="'+i+'">Удалить запись</button>':'';
   let e=g.rows[0],merged=new Map;
   g.rows.forEach(r=>{let k=(r.itemId??r.name)+'|'+(r.note||''),m=merged.get(k);if(m)m.qty+=+r.qty||0;else merged.set(k,{...histName(r),qty:+r.qty||0,note:r.note||''})});
   let rows=[...merged.values()],act=g.action.charAt(0).toUpperCase()+g.action.slice(1),meta=[fmtTime(e).replace(/(\d\d:\d\d):\d\d$/,'$1'),histWho(e)].filter(Boolean).map(esc).join(' · ');
   let qty=r=>r.qty?r.qty+(r.unit?' '+esc(r.unit):''):'';
   // Без точки (правка позиции, проверка) или без количества (перенос демонтажа) раскрывать нечего — обычная строка.
-  if(!g.place||rows.every(r=>!r.qty)){let r=rows[0];return '<div class="histop plain"><div class="histhead"><b>'+esc(g.place||r.name+(r.size?' ('+r.size+')':''))+'</b><span class="histact">'+esc(act)+(qty(r)&&!g.place?' · '+qty(r):'')+'</span><small>'+meta+(r.note?' · '+esc(r.note):'')+'</small></div></div>'}
+  if(!g.place||rows.every(r=>!r.qty)){let r=rows[0];return '<div class="histop plain"><div class="histhead"><b>'+esc(g.place||r.name+(r.size?' ('+r.size+')':''))+'</b><span class="histact">'+esc(act)+(qty(r)&&!g.place?' · '+qty(r):'')+'</span><small>'+meta+(r.note?' · '+esc(r.note):'')+'</small></div>'+del+'</div>'}
   return '<details class="histop"><summary><div class="histhead"><b>'+esc(g.place)+'</b><span class="histact a-'+(g.action==='выезд'||g.action==='довоз'?'out':g.action==='стационар'?'fix':g.action==='неисправность'?'bad':'in')+'">'+esc(act)+'</span><small>'+meta+' · '+rows.length+' '+plural(rows.length,'позиция','позиции','позиций')+'</small></div></summary>'
-    +rows.map(r=>'<div class="wherow"><span><b>'+esc(r.name)+'</b>'+(r.size||r.note?'<small>'+[r.size,r.note].filter(Boolean).map(esc).join(' · ')+'</small>':'')+'</span><span class="whq">'+qty(r)+'</span></div>').join('')+'</details>';
+    +rows.map(r=>'<div class="wherow"><span><b>'+esc(r.name)+'</b>'+(r.size||r.note?'<small>'+[r.size,r.note].filter(Boolean).map(esc).join(' · ')+'</small>':'')+'</span><span class="whq">'+qty(r)+'</span></div>').join('')+del+'</details>';
 }
 function showHistory(events){
   let groups=groupHistory(events.slice(0,HIST_LIMIT));
   // Последняя группа могла обрезаться лимитом записей — неполный список не показываем.
   if(events.length>=HIST_LIMIT&&groups.length>1)groups.pop();
-  show('<button class="x" id="close">×</button><h2>История</h2><p>Нажмите на точку, чтобы увидеть оборудование.'+(events.length>=HIST_LIMIT?' Показаны последние '+HIST_LIMIT+' записей.':'')+'</p>'+(groups.length?'<div class="field"><input id="histQ" placeholder="Найти точку или оборудование…" autocomplete="off"></div>':'')+'<div id="histList"></div><div class="foot"><button class="action" id="cancel">Закрыть</button></div>');
+  show('<button class="x" id="close">×</button><h2>История</h2><p>Нажмите на точку, чтобы увидеть оборудование.'+(events.length>=HIST_LIMIT?' Показаны последние '+HIST_LIMIT+' записей.':'')+'</p>'+(groups.length?'<div class="field"><input id="histQ" placeholder="Найти точку или оборудование…" autocomplete="off"></div>':'')+'<div id="histList"></div><div class="foot">'+(store.isAdmin&&groups.length?'<button class="action danger" type="button" id="histClear">Очистить…</button>':'')+'<button class="action" id="cancel">Закрыть</button></div>');
   let draw=()=>{let q=($('histQ')?.value||'').toLowerCase().trim(),list=groups.filter(g=>!q||[g.place,g.action,...g.rows.map(r=>{let n=histName(r);return n.name+' '+n.size+' '+(r.person||'')})].join(' ').toLowerCase().includes(q));
-    $('histList').innerHTML=list.length?list.map(histGroupHtml).join(''):'<div class="empty">'+(q?'Ничего не найдено':'Записей пока нет')+'</div>'};
+    $('histList').innerHTML=list.length?list.map(g=>histGroupHtml(g,groups.indexOf(g))).join(''):'<div class="empty">'+(q?'Ничего не найдено':'Записей пока нет')+'</div>';
+    document.querySelectorAll('[data-hist-del]').forEach(b=>b.onclick=async()=>{if(adminOnly())return;let g=groups[+b.dataset.histDel];if(!confirm('Удалить из истории «'+(g.place||g.rows[0].name)+'» — '+g.action+', записей: '+g.rows.length+'? Это нельзя отменить. Остатки на складе не изменятся.'))return;b.disabled=true;
+      try{await api().deleteEvents(g.rows);groups.splice(groups.indexOf(g),1);toast('Запись удалена');if($('histList'))draw()}catch(err){console.error(err);b.disabled=false;toast(errText(err))}})};
+  if($('histClear'))$('histClear').onclick=clearHistoryModal;
   draw();if($('histQ'))$('histQ').oninput=draw;
+}
+async function clearHistoryModal(){
+  if(adminOnly())return;
+  show('<button class="x" id="close">×</button><h2>Очистить историю</h2><div class="empty">Считаем записи…</div>');
+  let all;try{all=await api().loadAllEvents()}catch(err){console.error(err);hide();return toast(errText(err))}
+  // Момент открытия: записи, появившиеся позже у других сотрудников, в список не попали и не удалятся.
+  show('<button class="x" id="close">×</button><h2>Очистить историю</h2><p>Остатки, выезды, точки и задачи не изменятся. Вместе с историей обнулится статистика за удалённый период.</p><div class="field"><label>Что удалить</label><div class="seg"><label><input type="radio" name="hc" value="all" checked><span>Всю историю</span></label><label><input type="radio" name="hc" value="before"><span>До даты</span></label></div></div><div class="field" id="hcDateField" style="display:none"><label>Удалить всё раньше этого дня</label><input type="date" id="hcDate" value="'+todayISO()+'" max="'+todayISO()+'"></div><div class="retsum" id="hcSum"></div><div class="foot"><button class="action" type="button" id="hcSave" style="margin-right:auto">Скачать копию</button><button class="action" type="button" id="hcBack">Назад</button><button class="action danger" type="button" id="hcGo" style="margin:0">Удалить</button></div>');
+  let mode=()=>document.querySelector('input[name=hc]:checked').value,pick=()=>{if(mode()==='all')return all;let d=$('hcDate').value;if(!d)return [];let lim=new Date(d+'T00:00:00').getTime();return all.filter(e=>e.ts&&e.ts<lim)};
+  let upd=()=>{$('hcDateField').style.display=mode()==='all'?'none':'';let n=pick().length;$('hcSum').textContent='Будет удалено записей: '+n+' из '+all.length;$('hcGo').disabled=!n};
+  document.querySelectorAll('input[name=hc]').forEach(r=>r.onchange=upd);$('hcDate').oninput=upd;upd();
+  $('hcBack').onclick=()=>$('history').onclick();
+  $('hcSave').onclick=()=>{try{let url=URL.createObjectURL(new Blob([JSON.stringify(all.map(({_doc,...e})=>e),null,2)],{type:'application/json'})),a=document.createElement('a');a.href=url;a.download='sklad-history-'+todayISO()+'.json';document.body.appendChild(a);a.click();a.remove();setTimeout(()=>URL.revokeObjectURL(url),1500);toast('Копия истории скачана')}catch(err){toast('Не удалось создать копию')}};
+  $('hcGo').onclick=async()=>{let list=pick();if(!list.length||!confirm('Удалить записей истории: '+list.length+(store.mode==='cloud'?' у всех сотрудников':'')+'? Это нельзя отменить.'))return;
+    $('hcGo').disabled=true;$('hcGo').textContent='Удаляем…';
+    try{await api().deleteEvents(list);hide();toast('История очищена')}catch(err){console.error(err);toast(errText(err));clearHistoryModal()}};
 }
 $('history').onclick=async()=>{if(store.mode!=='cloud')return showHistory(db.events);show('<div class="empty">Загрузка истории…</div>');try{showHistory(await store.cloud.loadEvents())}catch(err){console.error(err);hide();toast(errText(err))}};
 
