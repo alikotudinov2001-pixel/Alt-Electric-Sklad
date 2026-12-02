@@ -682,7 +682,7 @@ function taskRow(t){
     +(t.text?'<div class="tasktext">'+esc(t.text)+'</div>':'')
     +'<div class="outmeta">Кому: '+esc(taskWhoText(t))+(t.createdBy?' · от: '+esc(staffName(t.createdBy)):'')+(t.createdAt?' · '+esc(taskTime(t.createdAt)):'')+'</div>'
     +(taskStatusLine(t)?'<div class="tdline">'+taskStatusLine(t)+'</div>':'')
-    +'<div class="taskbtns"><button class="action" data-task-text="'+esc(t.id)+'">Текстом</button>'+(store.isAdmin?'<button class="action" data-task-edit="'+esc(t.id)+'">Изменить</button>':'')+'</div></details></div>';
+    +(store.isAdmin?'<div class="taskbtns"><button class="action" data-task-edit="'+esc(t.id)+'">Изменить</button></div>':'')+'</details></div>';
 }
 const dayText=(label,arr)=>label+'\nСделано '+arr.filter(t=>!taskOpen(t)).length+' из '+arr.length+'\n\n'+arr.map(t=>(taskOpen(t)?'☐ ':'✅ ')+t.title+(taskWho(t).length?' ('+taskWhoText(t)+')':'')+(!taskOpen(t)&&t.doneBy?' — отметил '+staffName(t.doneBy)+(t.doneAt?', '+taskTime(t.doneAt):''):'')).join('\n');
 function renderTasks(q){
@@ -699,16 +699,34 @@ function renderTasks(q){
   }
   $('content').innerHTML='<div class="taskbar"><div class="seg">'+[['mine','Мои'],['all','Все'],['done','Готово']].map(([v,l])=>'<label><input type="radio" name="tf" value="'+v+'"'+(v===f?' checked':'')+'><span>'+l+'</span></label>').join('')+'</div></div>'
     +(groups.length?groups.map((g,i)=>{let done=g.arr.filter(t=>!taskOpen(t)).length,left=g.arr.length-done,past=g.key&&g.key!=='done'&&g.key<today;
-      return '<section class="outcard taskday'+(past&&left?' late':'')+'"><div class="dayhead"><div><b>'+esc(g.label)+'</b><small class="'+(past&&left?'latetxt':'')+'">'+(g.key==='done'?g.arr.length+' '+plural(g.arr.length,'задача','задачи','задач'):past&&left?'не сделано: '+left+' из '+g.arr.length:'сделано '+done+' из '+g.arr.length)+'</small></div><button type="button" class="linkbtn" data-day-text="'+i+'">Текстом</button></div>'
+      return '<section class="outcard taskday'+(past&&left?' late':'')+'"><div class="dayhead"><div><b>'+esc(g.label)+'</b><small class="'+(past&&left?'latetxt':'')+'">'+(g.key==='done'?g.arr.length+' '+plural(g.arr.length,'задача','задачи','задач'):past&&left?'не сделано: '+left+' из '+g.arr.length:'сделано '+done+' из '+g.arr.length)+'</small></div>'+(store.isAdmin&&g.key!=='done'?'<button type="button" class="linkbtn" data-day-edit="'+i+'">Изменить</button>':'')+'</div>'
         +(g.key!=='done'&&g.arr.length>1?'<div class="daybar"><i style="width:'+Math.round(done/g.arr.length*100)+'%"></i></div>':'')+g.arr.map(taskRow).join('')+'</section>'}).join('')
     :'<div class="empty">'+(q?'Задача не найдена':f==='done'?'Выполненных задач пока нет':'Задач нет'+(store.isAdmin?'. Нажмите «＋», чтобы написать задачи — можно сразу несколько на день.':''))+'</div>');
   document.querySelectorAll('input[name=tf]').forEach(r=>r.onchange=()=>{taskFilter=r.value;render()});
   let byId=id=>(db.tasks||[]).find(t=>t.id===id);
-  document.querySelectorAll('[data-day-text]').forEach(b=>b.onclick=()=>{let g=groups[+b.dataset.dayText];shareText('Задачи',g.key==='done'?g.arr.map((t,i)=>(i+1)+'. '+taskText(t)).join('\n\n'):dayText(g.label,g.arr))});
-  document.querySelectorAll('[data-task-text]').forEach(b=>b.onclick=()=>{let t=byId(b.dataset.taskText);if(t)shareText('Задача',taskText(t))});
+  document.querySelectorAll('[data-day-edit]').forEach(b=>b.onclick=()=>{let g=groups[+b.dataset.dayEdit];dayModal(g.key,g.label)});
   document.querySelectorAll('[data-task-edit]').forEach(b=>b.onclick=()=>taskModal(b.dataset.taskEdit));
   document.querySelectorAll('[data-task-check]').forEach(c=>c.onchange=async()=>{let t=byId(c.dataset.taskCheck);if(!t)return;c.disabled=true;
     try{await setTaskDone(t,c.checked)}catch(err){console.error(err);c.checked=!c.checked;c.disabled=false;toast(errText(err))}});
+}
+// Правка дня целиком: переименовать, убрать, дописать новые (новые — одним уведомлением).
+function dayModal(key,label){
+  if(adminOnly())return;
+  let arr=()=>(db.tasks||[]).filter(t=>(t.due||'')===key&&(key||taskOpen(t)));
+  let row=t=>'<div class="dayedit" data-id="'+esc(t.id)+'"><input class="deTitle" maxlength="160" value="'+esc(t.title)+'"'+(taskOpen(t)?'':' title="Уже выполнено"')+'>'+(taskOpen(t)?'':'<span class="donemark">✓</span>')+'<button type="button" class="connDel" aria-label="Удалить задачу">×</button></div>';
+  show('<button class="x" id="close">×</button><h2>'+esc(label)+'</h2><p>Поправьте текст, уберите лишнее крестиком или допишите новые задачи.</p><div id="deList">'+arr().map(row).join('')+'</div><div class="field"><label>Добавить задачи — каждая с новой строки</label><textarea id="deNew" rows="3" maxlength="4000"></textarea></div><div class="foot"><button class="action" type="button" id="cancel">Отмена</button><button class="action primary" type="button" id="deSave">Сохранить</button></div>');
+  let removed=new Set;document.querySelectorAll('#deList .connDel').forEach(b=>b.onclick=()=>{let r=b.closest('.dayedit');removed.add(r.dataset.id);r.remove()});
+  $('deSave').onclick=async()=>{let cur=new Map(arr().map(t=>[t.id,t])),ren=[];
+    document.querySelectorAll('#deList .dayedit').forEach(r=>{let t=cur.get(r.dataset.id),v=r.querySelector('.deTitle').value.trim();if(t&&v&&v!==t.title)ren.push([t,v])});
+    let adds=$('deNew').value.split(String.fromCharCode(10)).map(x=>x.replace(/^\s*(?:[-•*·]|\d+[.)])\s*/,'').trim()).filter(Boolean).map(x=>x.slice(0,160)),dels=[...removed].map(id=>cur.get(id)).filter(Boolean);
+    if(!ren.length&&!adds.length&&!dels.length)return hide();
+    if(dels.length&&!confirm('Удалить задач: '+dels.length+'?'))return;
+    $('deSave').disabled=true;
+    try{for(const [t,v] of ren)await api().updateTask(t.id,{title:v});
+      for(const t of dels)await api().deleteTask(t.id);
+      if(adds.length){let first=arr()[0],now=new Date().toISOString(),base=Date.now().toString(36),batch=adds.length>1?'b-'+base+'-'+Math.random().toString(36).slice(2,6):'';
+        await api().createTasks(adds.map((title,i)=>({id:'t-'+base+'-'+i+'-'+Math.random().toString(36).slice(2,6),title,text:'',assignees:first?taskWho(first).slice():[],due:key,...(batch?{batch}:{}),status:'open',doneBy:'',doneAt:'',createdBy:myEmail(),createdAt:now,pushPending:true})))}
+      hide();toast('Задачи на день сохранены')}catch(err){console.error(err);toast(errText(err))}finally{if($('deSave'))$('deSave').disabled=false}};
 }
 function taskModal(id,preText){
   if(adminOnly())return;

@@ -33,15 +33,22 @@ def recipients(task, staff):
     return staff - {str(task.get('createdBy') or '').lower()}
 
 
-def message(task, doc_id):
-    text = task.get('text') or ''
-    body = task.get('title') or 'Новая задача'
-    if text: body += '\n' + text
-    if task.get('due'):
-        y, m, d = task['due'].split('-'); body += f'\nСрок: {d}.{m}.{y}'
-    # FCM принимает до 4 КБ, длинный список оборудования обрезаем — полностью он в приложении
+def day(due):
+    y, m, d = due.split('-'); return f'{d}.{m}'
+
+
+def message(tasks, key):
+    """Одна задача — заголовок и подробности; пачка (batch) — одним уведомлением списком."""
+    first = tasks[0]
+    if len(tasks) == 1:
+        title = 'Задача' + (' на ' + day(first['due']) if first.get('due') else '')
+        body = (first.get('title') or 'Новая задача') + ('\n' + first['text'] if first.get('text') else '')
+    else:
+        title = f'Задачи{" на " + day(first["due"]) if first.get("due") else ""}: {len(tasks)}'
+        body = '\n'.join('• ' + (t.get('title') or '') for t in tasks)
+    # FCM принимает до 4 КБ, длинный текст обрезаем — полностью он в приложении
     if len(body) > 500: body = body[:497] + '…'
-    return {'title': 'Задача', 'body': body, 'url': SITE_URL + '#tasks', 'tag': 'task-' + doc_id[:60]}
+    return {'title': title, 'body': body, 'url': SITE_URL + '#tasks', 'tag': 'task-' + key[:60]}
 
 
 def main():
@@ -60,7 +67,7 @@ def main():
     r = s.post(docs + ':runQuery', json={'structuredQuery': {
         'from': [{'collectionId': 'tasks'}],
         'where': {'fieldFilter': {'field': {'fieldPath': 'pushPending'}, 'op': 'EQUAL', 'value': {'booleanValue': True}}},
-        'limit': 20}})
+        'limit': 100}})
     r.raise_for_status()
     pending = [x['document'] for x in r.json() if 'document' in x]
     print('Задач к отправке:', len(pending))
@@ -76,12 +83,18 @@ def main():
         page = j.get('nextPageToken')
         if not page: break
 
-    failed = False
+    # Задачи, созданные одной пачкой, отправляем одним уведомлением.
+    groups = {}
     for d in pending:
         task, doc_id = fields(d), d['name'].rsplit('/', 1)[1]
+        groups.setdefault(task.get('batch') or doc_id, []).append((d, task, doc_id))
+
+    failed = False
+    for key, items in groups.items():
         sent = retry = 0
-        if task.get('status') != 'done':
-            who, data = recipients(task, staff), message(task, doc_id)
+        live = [t for _, t, _ in items if t.get('status') != 'done']
+        if live:
+            who, data = recipients(live[0], staff), message(live, key)
             for tok_id, tok in tokens:
                 if str(tok.get('email') or '').lower() not in who: continue
                 r = s.post(f'https://fcm.googleapis.com/v1/projects/{project}/messages:send', json={'message': {
@@ -95,13 +108,14 @@ def main():
         if retry and not sent:
             failed = True; continue     # ничего не ушло — попробуем в следующий запуск
         # Снимаем отметку, только если задачу не изменили, пока мы отправляли (иначе отправится новая версия).
-        r = s.patch(f'{docs}/tasks/{urllib.parse.quote(doc_id, safe="")}', params=[
-            ('updateMask.fieldPaths', 'pushPending'), ('updateMask.fieldPaths', 'pushSent'), ('updateMask.fieldPaths', 'pushedAt'),
-            ('currentDocument.updateTime', d['updateTime'])], json={'fields': {
-                'pushPending': {'booleanValue': False}, 'pushSent': {'integerValue': str(sent)},
-                'pushedAt': {'timestampValue': datetime.now(timezone.utc).strftime('%Y-%m-%dT%H:%M:%SZ')}}})
-        if not r.ok and r.status_code not in (400, 404, 409): r.raise_for_status()
-        print('Отправлено устройств:', sent)     # названия задач в публичный журнал не пишем
+        for d, _, doc_id in items:
+            r = s.patch(f'{docs}/tasks/{urllib.parse.quote(doc_id, safe="")}', params=[
+                ('updateMask.fieldPaths', 'pushPending'), ('updateMask.fieldPaths', 'pushSent'), ('updateMask.fieldPaths', 'pushedAt'),
+                ('currentDocument.updateTime', d['updateTime'])], json={'fields': {
+                    'pushPending': {'booleanValue': False}, 'pushSent': {'integerValue': str(sent)},
+                    'pushedAt': {'timestampValue': datetime.now(timezone.utc).strftime('%Y-%m-%dT%H:%M:%SZ')}}})
+            if not r.ok and r.status_code not in (400, 404, 409): r.raise_for_status()
+        print(f'Задач: {len(items)}, отправлено устройств: {sent}')     # названия задач в публичный журнал не пишем
     if failed: sys.exit(1)
 
 
