@@ -682,7 +682,7 @@ function taskRow(t){
     +(t.text?'<div class="tasktext">'+esc(t.text)+'</div>':'')
     +'<div class="outmeta">Кому: '+esc(taskWhoText(t))+(t.createdBy?' · от: '+esc(staffName(t.createdBy)):'')+(t.createdAt?' · '+esc(taskTime(t.createdAt)):'')+'</div>'
     +(taskStatusLine(t)?'<div class="tdline">'+taskStatusLine(t)+'</div>':'')
-    +(store.isAdmin?'<div class="taskbtns"><button class="action" data-task-edit="'+esc(t.id)+'">Изменить</button></div>':'')+'</details></div>';
+    +'</details>'+(store.isAdmin?'<button type="button" class="deBtn tedit" data-task-edit="'+esc(t.id)+'" aria-label="Изменить задачу">✎</button>':'')+'</div>';
 }
 const dayText=(label,arr)=>label+'\nСделано '+arr.filter(t=>!taskOpen(t)).length+' из '+arr.length+'\n\n'+arr.map(t=>(taskOpen(t)?'☐ ':'✅ ')+t.title+(taskWho(t).length?' ('+taskWhoText(t)+')':'')+(!taskOpen(t)&&t.doneBy?' — отметил '+staffName(t.doneBy)+(t.doneAt?', '+taskTime(t.doneAt):''):'')).join('\n');
 function renderTasks(q){
@@ -709,24 +709,42 @@ function renderTasks(q){
   document.querySelectorAll('[data-task-check]').forEach(c=>c.onchange=async()=>{let t=byId(c.dataset.taskCheck);if(!t)return;c.disabled=true;
     try{await setTaskDone(t,c.checked)}catch(err){console.error(err);c.checked=!c.checked;c.disabled=false;toast(errText(err))}});
 }
-// Правка дня целиком: переименовать, убрать, дописать новые (новые — одним уведомлением).
+// Строки «каждая с новой строки» → названия задач (без маркеров списка «-», «•», «1)»).
+const taskLines=str=>String(str||'').split(String.fromCharCode(10)).map(x=>{x=x.trim();while(x&&'-•*·–'.includes(x[0]))x=x.slice(1).trim();return x.replace(/^[0-9]+[.)]/,'').trim()}).filter(Boolean).map(x=>x.slice(0,160));
+function whoChips(who){let people=staffList();who.forEach(e=>{if(!people.some(p=>p.email===e))people.push({email:e,name:staffName(e)})});
+  return people.length?'<div class="whochips"><label><input type="checkbox" class="whoAll"'+(who.length?'':' checked')+'><span>Всем</span></label>'+people.map(p=>'<label><input type="checkbox" class="whoOne" value="'+esc(p.email)+'"'+(who.includes(p.email)?' checked':'')+'><span>'+esc(p.name)+'</span></label>').join('')+'</div>':''}
+function bindWho(root,onChange){let all=root.querySelector('.whoAll'),boxes=[...root.querySelectorAll('.whoOne')];if(!all)return ()=>[];
+  boxes.forEach(b=>b.onchange=()=>{all.checked=!boxes.some(x=>x.checked);onChange&&onChange()});all.onchange=()=>{if(all.checked)boxes.forEach(b=>b.checked=false);else all.checked=!boxes.some(x=>x.checked);onChange&&onChange()};
+  return ()=>boxes.filter(b=>b.checked).map(b=>b.value)}
+// Правка дня целиком: текст каждой задачи, ✎ — полная правка одной, × — удалить; день и «кому» — сразу для всех; дописать новые.
 function dayModal(key,label){
   if(adminOnly())return;
-  let arr=()=>(db.tasks||[]).filter(t=>(t.due||'')===key&&(key||taskOpen(t)));
-  let row=t=>'<div class="dayedit" data-id="'+esc(t.id)+'"><input class="deTitle" maxlength="160" value="'+esc(t.title)+'"'+(taskOpen(t)?'':' title="Уже выполнено"')+'>'+(taskOpen(t)?'':'<span class="donemark">✓</span>')+'<button type="button" class="connDel" aria-label="Удалить задачу">×</button></div>';
-  show('<button class="x" id="close">×</button><h2>'+esc(label)+'</h2><p>Поправьте текст, уберите лишнее крестиком или допишите новые задачи.</p><div id="deList">'+arr().map(row).join('')+'</div><div class="field"><label>Добавить задачи — каждая с новой строки</label><textarea id="deNew" rows="3" maxlength="4000"></textarea></div><div class="foot"><button class="action" type="button" id="cancel">Отмена</button><button class="action primary" type="button" id="deSave">Сохранить</button></div>');
-  let removed=new Set;document.querySelectorAll('#deList .connDel').forEach(b=>b.onclick=()=>{let r=b.closest('.dayedit');removed.add(r.dataset.id);r.remove()});
-  $('deSave').onclick=async()=>{let cur=new Map(arr().map(t=>[t.id,t])),ren=[];
-    document.querySelectorAll('#deList .dayedit').forEach(r=>{let t=cur.get(r.dataset.id),v=r.querySelector('.deTitle').value.trim();if(t&&v&&v!==t.title)ren.push([t,v])});
-    let adds=$('deNew').value.split(String.fromCharCode(10)).map(x=>x.replace(/^\s*(?:[-•*·]|\d+[.)])\s*/,'').trim()).filter(Boolean).map(x=>x.slice(0,160)),dels=[...removed].map(id=>cur.get(id)).filter(Boolean);
-    if(!ren.length&&!adds.length&&!dels.length)return hide();
+  let arr=(db.tasks||[]).filter(t=>(t.due||'')===key&&(key||taskOpen(t)));
+  let whoSets=[...new Set(arr.map(t=>JSON.stringify(taskWho(t).slice().sort())))],same=whoSets.length<=1,who=same&&arr[0]?taskWho(arr[0]):[];
+  let row=t=>'<div class="dayedit'+(taskOpen(t)?'':' isdone')+'" data-id="'+esc(t.id)+'"><textarea class="deTitle" rows="1" maxlength="160">'+esc(t.title)+'</textarea><button type="button" class="deBtn deEdit" aria-label="Открыть задачу">✎</button><button type="button" class="deBtn deDel" aria-label="Удалить задачу">×</button>'+(taskOpen(t)?'':'<small class="dedone">✓ выполнено'+(t.doneBy?' · '+esc(staffName(t.doneBy)):'')+'</small>')+'</div>';
+  show('<button class="x" id="close">×</button><h2>'+esc(label)+'</h2><p>✎ — открыть задачу целиком, × — удалить.</p><div id="deList">'+arr.map(row).join('')+'</div>'
+    +'<div class="field"><label>Добавить задачи — каждая с новой строки</label><textarea id="deNew" rows="3" maxlength="4000"></textarea></div>'
+    +'<div class="field"><label>День для всех задач</label><input type="date" id="deDay" value="'+esc(key)+'"><div class="hint">Поменяйте, чтобы перенести весь список; сотрите — будет без срока</div></div>'
+    +'<div class="field" id="deWho"><label>Кому — для всех задач дня</label>'+(same?'':'<div class="hint" style="margin-bottom:6px">Сейчас у задач разные получатели. Выберите — и это применится ко всем.</div>')+whoChips(who)+'</div>'
+    +'<div class="foot"><button class="action" type="button" id="cancel">Отмена</button><button class="action primary" type="button" id="deSave">Сохранить</button></div>');
+  let grow=ta=>{ta.style.height='auto';ta.style.height=ta.scrollHeight+'px'};document.querySelectorAll('#deList .deTitle').forEach(ta=>{grow(ta);ta.oninput=()=>grow(ta)});
+  let whoTouched=false,getWho=bindWho($('deWho'),()=>whoTouched=true),removed=new Set;
+  document.querySelectorAll('#deList .deDel').forEach(b=>b.onclick=()=>{let r=b.closest('.dayedit');removed.add(r.dataset.id);r.remove()});
+  document.querySelectorAll('#deList .deEdit').forEach(b=>b.onclick=()=>taskModal(b.closest('.dayedit').dataset.id));
+  $('deSave').onclick=async()=>{let cur=new Map(arr.map(t=>[t.id,t])),day=$('deDay').value||'',newWho=whoTouched?getWho():null,patches=[];
+    document.querySelectorAll('#deList .dayedit').forEach(r=>{let t=cur.get(r.dataset.id);if(!t)return;let v=r.querySelector('.deTitle').value.replace(/\s+/g,' ').trim(),p={};
+      if(v&&v!==t.title)p.title=v;if(day!==(t.due||''))p.due=day;
+      if(newWho&&JSON.stringify(newWho.slice().sort())!==JSON.stringify(taskWho(t).slice().sort()))p.assignees=newWho;
+      if(Object.keys(p).length){if(taskOpen(t)&&(p.due!==undefined||p.assignees))p.pushPending=true;patches.push([t,p])}});
+    let adds=taskLines($('deNew').value),dels=[...removed].map(id=>cur.get(id)).filter(Boolean);
+    if(!patches.length&&!adds.length&&!dels.length)return hide();
     if(dels.length&&!confirm('Удалить задач: '+dels.length+'?'))return;
     $('deSave').disabled=true;
-    try{for(const [t,v] of ren)await api().updateTask(t.id,{title:v});
+    try{for(const [t,p] of patches)await api().updateTask(t.id,p);
       for(const t of dels)await api().deleteTask(t.id);
-      if(adds.length){let first=arr()[0],now=new Date().toISOString(),base=Date.now().toString(36),batch=adds.length>1?'b-'+base+'-'+Math.random().toString(36).slice(2,6):'';
-        await api().createTasks(adds.map((title,i)=>({id:'t-'+base+'-'+i+'-'+Math.random().toString(36).slice(2,6),title,text:'',assignees:first?taskWho(first).slice():[],due:key,...(batch?{batch}:{}),status:'open',doneBy:'',doneAt:'',createdBy:myEmail(),createdAt:now,pushPending:true})))}
-      hide();toast('Задачи на день сохранены')}catch(err){console.error(err);toast(errText(err))}finally{if($('deSave'))$('deSave').disabled=false}};
+      if(adds.length){let now=new Date().toISOString(),base=Date.now().toString(36),batch=adds.length>1?'b-'+base+'-'+Math.random().toString(36).slice(2,6):'';
+        await api().createTasks(adds.map((title,i)=>({id:'t-'+base+'-'+i+'-'+Math.random().toString(36).slice(2,6),title,text:'',assignees:newWho||(arr[0]?taskWho(arr[0]).slice():[]),due:day,...(batch?{batch}:{}),status:'open',doneBy:'',doneAt:'',createdBy:myEmail(),createdAt:now,pushPending:true})))}
+      hide();toast('Сохранено')}catch(err){console.error(err);toast(errText(err))}finally{if($('deSave'))$('deSave').disabled=false}};
 }
 function taskModal(id,preText){
   if(adminOnly())return;
