@@ -33,6 +33,8 @@ const fail=msg=>{throw new Fail(msg)};
 
 /* ---------- model ---------- */
 const CAT_ORDER=['Щиты','Водные кабеля','32ые кабеля','Каппы'];
+// Порядок категорий: сначала как расставил админ (meta/app.catOrder), затем стандартный, затем новые.
+const allCats=()=>{let have=new Set(db.items.map(x=>x.cat));return [...new Set([...(Array.isArray(db.catOrder)?db.catOrder:[]),...CAT_ORDER,...db.items.map(x=>x.cat)])].filter(c=>have.has(c)||CAT_ORDER.includes(c))};
 const LEGACY_NAMES={'Сопля 35':'КГ 35мм²х5 сопля','Сопля 25':'КГ 25мм²х5 сопля','Кабель 25':'КГ 25мм²х5 кабель','Кабель 35':'КГ 35мм²х5 кабель','Кабель 16':'КГ 16мм²х5 кабель','Кабель 10':'КГ 10мм²х5 кабель','Кабель 10 белый':'КГ 10мм²х5 кабель белый','Кабель 10 чёрный':'КГ 10мм²х5 кабель чёрный'};
 let db={items:[],events:[],points:[],manualOrder:{},venues:[],tasks:[]};
 
@@ -131,10 +133,12 @@ const local={
     saveLocal();render();return {pre,post:new Map([...map].map(([k,v])=>[k,clone(v)]))};
   },
   async reorder(cat,ids){ids.forEach((id,i)=>{let x=db.items.find(a=>a.id===id);if(x)x.sortOrder=i});db.manualOrder={...db.manualOrder,[cat]:true};saveLocal();render()},
-  async replaceAll(nd){try{localStorage.setItem(RESTORE_KEY,JSON.stringify(db))}catch(err){}let keep={calcNorms:db.calcNorms,tasks:db.tasks};db=nd;db.venues=db.venues||[];if(!db.calcNorms&&keep.calcNorms)db.calcNorms=keep.calcNorms;db.tasks=db.tasks||keep.tasks||[];saveLocal();render()},
+  async replaceAll(nd){try{localStorage.setItem(RESTORE_KEY,JSON.stringify(db))}catch(err){}let keep={calcNorms:db.calcNorms,tasks:db.tasks,catOrder:db.catOrder};db=nd;db.venues=db.venues||[];if(!db.calcNorms&&keep.calcNorms)db.calcNorms=keep.calcNorms;db.tasks=db.tasks||keep.tasks||[];if(!db.catOrder&&keep.catOrder)db.catOrder=keep.catOrder;saveLocal();render()},
   async saveVenue(v){db.venues=db.venues||[];let i=db.venues.findIndex(z=>z.id===v.id);if(i>=0)db.venues[i]=v;else db.venues.push(v);saveLocal();render()},
   async deleteVenue(id){db.venues=(db.venues||[]).filter(z=>z.id!==id);saveLocal();render()},
   async saveNorms(n){db.calcNorms=n;saveLocal()},
+  async saveCatOrder(o){if(adminOnly())return;db.catOrder=o;saveLocal();render()},
+  async createTasks(list){db.tasks=[...list,...(db.tasks||[])];saveLocal();render()},
   async loadAllEvents(){return db.events},
   async deleteEvents(list){let del=new Set(list);db.events=db.events.filter(e=>!del.has(e));saveLocal();render()},
   async createTask(t){db.tasks=[t,...(db.tasks||[])];saveLocal();render()},
@@ -194,13 +198,15 @@ async function initCloud(cfg){
     async createTask(t){if(!navigator.onLine)fail('Нет интернета — задача не отправлена');await fs.setDoc(fs.doc(fdb,'tasks',t.id),clone(t))},
     async updateTask(id,f){if(!navigator.onLine)fail('Нет интернета — изменение не сохранено');await fs.updateDoc(fs.doc(fdb,'tasks',id),clone(f))},
     async deleteTask(id){if(!navigator.onLine)fail('Нет интернета — задача не удалена');await fs.deleteDoc(fs.doc(fdb,'tasks',id))},
+    async saveCatOrder(o){if(adminOnly())return;await fs.setDoc(metaRef,{catOrder:o},{merge:true})},
+    async createTasks(list){if(!navigator.onLine)fail('Нет интернета — задачи не отправлены');let b=fs.writeBatch(fdb);list.forEach(t=>b.set(fs.doc(fdb,'tasks',t.id),clone(t)));await b.commit()},
     async saveNorms(n){await fs.setDoc(metaRef,{calcNorms:n},{merge:true})},
     async reorder(cat,ids){let b=fs.writeBatch(fdb);ids.forEach((id,i)=>b.update(itemRef(id),{sortOrder:i}));b.set(metaRef,{manualOrder:{[cat]:true}},{merge:true});await b.commit()},
     async replaceAll(nd,action){
       let keep=new Set(nd.items.map(x=>String(x.id))),ops=[];
       db.items.map(x=>String(x.id)).filter(id=>!keep.has(id)).forEach(id=>ops.push(b=>b.delete(itemRef(id))));
       nd.items.forEach(x=>ops.push(b=>b.set(itemRef(x.id),clone(x))));
-      ops.push(b=>b.set(metaRef,{points:nd.points||[],manualOrder:nd.manualOrder||{},...(db.calcNorms?{calcNorms:clone(db.calcNorms)}:{})}));
+      ops.push(b=>b.set(metaRef,{points:nd.points||[],manualOrder:nd.manualOrder||{},...(db.calcNorms?{calcNorms:clone(db.calcNorms)}:{}),...(db.catOrder?{catOrder:clone(db.catOrder)}:{})}));
       let evs=(nd.events||[]).slice(0,300).reverse(),now=Date.now();
       evs.forEach((e,i)=>ops.push(b=>b.set(fs.doc(eventsCol),{...clone(e),imported:true,ts:fs.Timestamp.fromMillis(e.ts||now-(evs.length-i)*1000)})));
       ops.push(b=>b.set(fs.doc(eventsCol),{id:'event-'+uid(),at:new Date().toLocaleString('ru-RU'),name:'Вся база',qty:nd.items.length,place:'',person:'',action:action||'загрузка данных',note:'',by:store.user?.email||'',ts:fs.serverTimestamp()}));
@@ -217,7 +223,7 @@ async function initCloud(cfg){
     unsub.push(fs.onSnapshot(itemsCol,s=>{db.items=s.docs.map(d=>normalizeItem(d.data()));store.itemsLoaded=true;store.denied=false;scheduleRender()},onErr));
     unsub.push(fs.onSnapshot(fs.collection(fdb,'venues'),s=>{db.venues=s.docs.map(d=>({...d.data(),id:d.id}));scheduleRender()},err=>console.error('venues',err)));
     unsub.push(fs.onSnapshot(fs.query(fs.collection(fdb,'tasks'),fs.orderBy('createdAt','desc'),fs.limit(150)),s=>{db.tasks=s.docs.map(d=>({...d.data(),id:d.id}));if(!s.metadata.fromCache)announceTasks();scheduleRender()},err=>console.error('tasks',err)));
-    unsub.push(fs.onSnapshot(metaRef,s=>{let m=s.data()||{};db.points=Array.isArray(m.points)?m.points:[];db.manualOrder=m.manualOrder||{};db.calcNorms=Array.isArray(m.calcNorms)?m.calcNorms:null;scheduleRender()},onErr));
+    unsub.push(fs.onSnapshot(metaRef,s=>{let m=s.data()||{};db.points=Array.isArray(m.points)?m.points:[];db.manualOrder=m.manualOrder||{};db.calcNorms=Array.isArray(m.calcNorms)?m.calcNorms:null;db.catOrder=Array.isArray(m.catOrder)?m.catOrder:null;scheduleRender()},onErr));
   });
   return cloud;
 }
@@ -324,12 +330,12 @@ function orderedCategory(cat,items){
   return arr;
 }
 function renderStock(items,q){
-  let cats=[...CAT_ORDER,...new Set(items.map(x=>x.cat).filter(c=>!CAT_ORDER.includes(c)))];
+  let cats=allCats(),sortable=store.isAdmin&&!q;
   let groups=cats.map(c=>[c,orderedCategory(c,items).filter(x=>[x.name,x.size,c].join(' ').toLowerCase().includes(q))]).filter(a=>a[1].length);
-  let html=groups.map(([cat,arr])=>`<section class="category ${opened.has(cat)||q?'open':''}"><div class="cathead" data-toggle="${esc(cat)}"><span class="chev">›</span><span class="catname">${esc(cat)}</span><span class="catcount">${arr.length}</span></div><div class="catbody"><div class="columns"><span>Оборудование</span><span>Всего</span><span>На складе</span><span>Где находится</span><span>Взять</span></div>${arr.map(row).join('')}</div></section>`).join('');
+  let html=groups.map(([cat,arr])=>`<section class="category ${opened.has(cat)||q?'open':''}"><div class="cathead" data-toggle="${esc(cat)}" data-cat="${esc(cat)}">${sortable?'<span class="cat-handle" title="Перетащить категорию" aria-label="Перетащить категорию">☰</span>':''}<span class="chev">›</span><span class="catname">${esc(cat)}</span><span class="catcount">${arr.length}</span></div><div class="catbody"><div class="columns"><span>Оборудование</span><span>Всего</span><span>На складе</span><span>Где находится</span><span>Взять</span></div>${arr.map(row).join('')}</div></section>`).join('');
   $('content').innerHTML=groups.length?`<div class="catlist">${html}</div>`:'<div class="empty">Оборудование не найдено</div>';
   document.querySelectorAll('[data-toggle]').forEach(el=>el.onclick=()=>{let c=el.dataset.toggle;opened.has(c)?opened.delete(c):opened.add(c);render()});
-  bindAdjust();bindReorder();
+  bindAdjust();bindReorder();bindCatReorder();
   document.querySelectorAll('[data-edit]').forEach(b=>b.onclick=()=>itemModal(+b.dataset.edit));
   document.querySelectorAll('[data-info]').forEach(el=>el.onclick=()=>itemInfo(+el.dataset.info));
 }
@@ -475,6 +481,15 @@ function bindReorder(){document.querySelectorAll('.drag-handle').forEach(h=>{h.o
   let finish=ok=>{h.onpointermove=h.onpointerup=h.onpointercancel=null;row.classList.remove('dragging');clear();if(ok&&over)moveItem(from,+over.dataset.itemId)};
   h.onpointerup=()=>finish(true);h.onpointercancel=()=>finish(false)}})}
 
+// Категории: тянуть за ☰ в заголовке (только админ, не во время поиска).
+function bindCatReorder(){document.querySelectorAll('.cat-handle').forEach(h=>{h.onclick=e=>e.stopPropagation();h.onpointerdown=e=>{if(e.button>0)return;e.preventDefault();e.stopPropagation();let sec=h.closest('.category'),from=h.closest('[data-cat]').dataset.cat,over=null,before=false;sec.classList.add('dragging');try{h.setPointerCapture(e.pointerId)}catch(err){}
+  let list=sec.parentElement,clear=()=>list.querySelectorAll('.cat-over-top,.cat-over-bottom').forEach(r=>r.classList.remove('cat-over-top','cat-over-bottom'));
+  h.onpointermove=ev=>{let el=document.elementFromPoint(ev.clientX,ev.clientY),r=el&&el.closest('.category');clear();over=r&&list.contains(r)&&r!==sec?r:null;if(over){let b=over.getBoundingClientRect();before=ev.clientY<b.top+b.height/2;over.classList.add(before?'cat-over-top':'cat-over-bottom')}};
+  let finish=ok=>{h.onpointermove=h.onpointerup=h.onpointercancel=null;sec.classList.remove('dragging');clear();if(!ok||!over)return;
+    let order=allCats().filter(c=>c!==from),to=over.querySelector('[data-cat]').dataset.cat,i=order.indexOf(to)+(before?0:1);order.splice(i,0,from);
+    api().saveCatOrder(order).catch(err=>{console.error(err);toast(errText(err))})};
+  h.onpointerup=()=>finish(true);h.onpointercancel=()=>finish(false)}})}
+
 /* ---------- picking quantities ---------- */
 // Нажали на поле: 0 исчезает (сразу пишем 5, а не 05/50), другое число выделяется целиком.
 function clearOnFocus(inp){inp.addEventListener('focus',()=>{if(inp.value==='0')inp.value='';else setTimeout(()=>{try{inp.select()}catch(err){}},0)})}
@@ -493,7 +508,7 @@ function draftChange(id,by){let x=db.items.find(a=>a.id===id);if(!x)return;let w
 /* ---------- item add / edit ---------- */
 function itemModal(id){
   if(adminOnly())return;
-  let x=id?db.items.find(a=>a.id===id):null,committed=x?committedQty(x):0,cats=[...new Set([...CAT_ORDER,...db.items.map(i=>i.cat)])],curCat=x?.cat||(opened.size===1?[...opened][0]:cats[0]);
+  let x=id?db.items.find(a=>a.id===id):null,committed=x?committedQty(x):0,cats=allCats(),curCat=x?.cat||(opened.size===1?[...opened][0]:cats[0]);
   show(`<button class="x" id="close">×</button><h2>${x?'Изменить позицию':'Новая позиция'}</h2><p>Количество нельзя уменьшить ниже уже выданного, стационарного и неисправного оборудования (${committed} ${esc(x?.unit||'шт')} занято).</p><form id="form"><div class="field"><label>Название</label><input name="name" required maxlength="120" value="${esc(x?.name||'')}"></div><div class="grid"><div class="field"><label>Категория</label><select id="catSelect">${cats.map(c=>`<option value="${esc(c)}" ${c===curCat?'selected':''}>${esc(c)}</option>`).join('')}<option value="__new">＋ Новая категория…</option></select><input name="cat" id="catNew" maxlength="80" placeholder="Название категории" style="display:none;margin-top:6px"></div><div class="field"><label>Метраж / номер / описание</label><input name="size" maxlength="120" value="${esc(x?.size||'')}"></div></div><div class="grid"><div class="field"><label>Общее количество</label><input name="qty" type="number" inputmode="numeric" min="${committed}" step="1" required value="${x?.qty??1}"></div><div class="field"><label>Единица учёта</label><select name="unit">${['шт','компл','м'].map(u=>`<option ${x?.unit===u?'selected':''}>${u}</option>`).join('')}</select></div></div><div class="field"><label>Примечание</label><input name="note" maxlength="500" value="${esc(x?.note||'')}"></div><div class="field"><label>Проверка и ТО</label><select name="checkEvery">${[[3,'раз в 3 месяца'],[6,'раз в 6 месяцев'],[12,'раз в год'],[0,'не требуется']].map(([v,l])=>`<option value="${v}" ${(x?checkEvery(x):CHECK_DEFAULT)===v?'selected':''}>${l}</option>`).join('')}</select></div><div class="foot"><button class="action" type="button" id="cancel">Отмена</button><button class="action primary" id="itemSave">Сохранить</button></div></form>`);
   let catSel=$('catSelect'),catNew=$('catNew');
   catSel.onchange=()=>{let isNew=catSel.value==='__new';catNew.style.display=isNew?'':'none';catNew.required=isNew;if(isNew)catNew.focus()};
@@ -651,45 +666,72 @@ function taskStatusLine(t){
   if(!store.isAdmin||store.mode!=='cloud')return '';
   return t.pushPending?'Уведомление отправляется…':t.pushSent>0?'Уведомление отправлено · устройств: '+t.pushSent:t.pushSent===0?'Уведомление не дошло: у получателей не включён колокольчик':'';
 }
+const DAYW=['вс','пн','вт','ср','чт','пт','сб'];
+function dayLabel(iso){if(!iso)return 'Без срока';let d=new Date(iso+'T00:00:00'),t=todayISO(),diff=Math.round((d-new Date(t+'T00:00:00'))/DAY);
+  let base=d.toLocaleDateString('ru-RU',{day:'numeric',month:'long'});return (diff===0?'Сегодня':diff===1?'Завтра':diff===-1?'Вчера':DAYW[d.getDay()])+', '+base}
+const canMark=t=>store.isAdmin||taskMine(t);
+async function setTaskDone(t,done){await api().updateTask(t.id,done?{status:'done',doneBy:myEmail(),doneAt:new Date().toISOString()}:{status:'open',doneBy:'',doneAt:''})}
+function taskRow(t){
+  let late=taskLate(t),meta=[taskWhoText(t)!=='всем'?'для: '+taskWhoText(t):'',!taskOpen(t)&&t.doneBy?'сделал: '+staffName(t.doneBy):''].filter(Boolean).map(esc).join(' · ');
+  return '<div class="taskrow'+(taskOpen(t)?'':' done')+(late?' late':'')+'"><label class="tcheck"><input type="checkbox" data-task-check="'+esc(t.id)+'"'+(taskOpen(t)?'':' checked')+(canMark(t)?'':' disabled')+' aria-label="Выполнено"></label>'
+    +'<details><summary><span class="ttitle">'+esc(t.title)+'</span>'+(meta?'<small>'+meta+'</small>':'')+'</summary>'
+    +(t.text?'<div class="tasktext">'+esc(t.text)+'</div>':'')
+    +'<div class="outmeta">Кому: '+esc(taskWhoText(t))+(t.createdBy?' · от: '+esc(staffName(t.createdBy)):'')+(t.createdAt?' · '+esc(taskTime(t.createdAt)):'')+'</div>'
+    +(taskStatusLine(t)?'<div class="tdline">'+taskStatusLine(t)+'</div>':'')
+    +'<div class="taskbtns"><button class="action" data-task-text="'+esc(t.id)+'">Текстом</button>'+(store.isAdmin?'<button class="action" data-task-edit="'+esc(t.id)+'">Изменить</button>':'')+'</div></details></div>';
+}
+const dayText=(label,arr)=>label+' — сделано '+arr.filter(t=>!taskOpen(t)).length+' из '+arr.length+'\n'+arr.map(t=>(taskOpen(t)?'☐ ':'✅ ')+t.title+(taskWho(t).length?' ('+taskWhoText(t)+')':'')).join('\n');
 function renderTasks(q){
-  let f=taskFilter||(store.isAdmin?'all':'mine'),all=db.tasks||[];
-  let list=all.filter(t=>(f==='done'?!taskOpen(t):taskOpen(t)&&(f==='all'||taskMine(t)))&&[t.title,t.text,taskWhoText(t)].join(' ').toLowerCase().includes(q));
-  list=list.slice().sort((a,b)=>f==='done'?String(b.doneAt||'').localeCompare(String(a.doneAt||'')):String(a.due||'9').localeCompare(String(b.due||'9'))||String(b.createdAt).localeCompare(String(a.createdAt)));
-  $('content').innerHTML='<div class="taskbar"><div class="seg">'+[['mine','Мои'],['all','Все'],['done','Готово']].map(([v,l])=>'<label><input type="radio" name="tf" value="'+v+'"'+(v===f?' checked':'')+'><span>'+l+'</span></label>').join('')+'</div>'+(list.length?'<button type="button" class="action small" id="tasksText">Текстом</button>':'')+'</div>'
-    +(list.length?list.map(t=>'<section class="outcard task'+(taskLate(t)?' late':'')+(taskOpen(t)?'':' done')+'"><div class="outtitle">'+esc(t.title)+'</div>'+(t.text?'<div class="tasktext">'+esc(t.text)+'</div>':'')
-      +'<div class="outmeta">Кому: '+esc(taskWhoText(t))+(t.createdBy?' · от: '+esc(staffName(t.createdBy)):'')+(t.createdAt?' · '+esc(taskTime(t.createdAt)):'')+'</div>'
-      +(t.due?'<div class="'+(taskLate(t)?'latewarn':'tdline')+'">Срок: '+fmtDate(t.due)+(taskLate(t)?' · просрочено':'')+'</div>':'')
-      +(taskStatusLine(t)?'<div class="tdline">'+taskStatusLine(t)+'</div>':'')
-      +'<div class="taskbtns">'+(store.isAdmin||taskMine(t)?'<button class="action'+(taskOpen(t)?' primary':'')+'" data-task-done="'+esc(t.id)+'">'+(taskOpen(t)?'Выполнено':'Вернуть в работу')+'</button>':'')+'<button class="action" data-task-text="'+esc(t.id)+'">Текстом</button>'+(store.isAdmin?'<button class="action" data-task-edit="'+esc(t.id)+'">Изменить</button>':'')+'</div></section>').join('')
-    :'<div class="empty">'+(q?'Задача не найдена':f==='done'?'Выполненных задач пока нет':'Задач нет'+(store.isAdmin?'. Нажмите «＋», чтобы написать задачу сотрудникам.':''))+'</div>');
+  let f=taskFilter||(store.isAdmin?'all':'mine'),today=todayISO(),match=t=>[t.title,t.text,taskWhoText(t)].join(' ').toLowerCase().includes(q);
+  let groups=[];
+  if(f==='done'){
+    let list=(db.tasks||[]).filter(t=>!taskOpen(t)&&match(t)).sort((a,b)=>String(b.doneAt||'').localeCompare(String(a.doneAt||'')));
+    if(list.length)groups.push({key:'done',label:'Выполненные',arr:list});
+  }else{
+    let byDay=new Map;(db.tasks||[]).filter(t=>(f==='all'||taskMine(t))&&match(t)).forEach(t=>{let k=t.due||'';if(!byDay.has(k))byDay.set(k,[]);byDay.get(k).push(t)});
+    // Прошедшие дни, где всё сделано, уходят в «Готово»; сегодня и будущее видно целиком; без срока — только несделанное.
+    [...byDay.keys()].sort((a,b)=>(a===''?1:0)-(b===''?1:0)||a.localeCompare(b)).forEach(k=>{let arr=byDay.get(k);if(k===''||k<today)arr=k===''?arr.filter(taskOpen):arr;if(!arr.some(taskOpen)&&(k===''||k<today))return;
+      arr=arr.slice().sort((a,b)=>(taskOpen(b)-taskOpen(a))||String(a.createdAt).localeCompare(String(b.createdAt)));groups.push({key:k,label:dayLabel(k),arr})});
+  }
+  $('content').innerHTML='<div class="taskbar"><div class="seg">'+[['mine','Мои'],['all','Все'],['done','Готово']].map(([v,l])=>'<label><input type="radio" name="tf" value="'+v+'"'+(v===f?' checked':'')+'><span>'+l+'</span></label>').join('')+'</div></div>'
+    +(groups.length?groups.map((g,i)=>{let done=g.arr.filter(t=>!taskOpen(t)).length,left=g.arr.length-done,past=g.key&&g.key!=='done'&&g.key<today;
+      return '<section class="outcard taskday'+(past&&left?' late':'')+'"><div class="dayhead"><div><b>'+esc(g.label)+'</b><small class="'+(past&&left?'latetxt':'')+'">'+(g.key==='done'?g.arr.length+' '+plural(g.arr.length,'задача','задачи','задач'):past&&left?'не сделано: '+left+' из '+g.arr.length:'сделано '+done+' из '+g.arr.length)+'</small></div><button type="button" class="linkbtn" data-day-text="'+i+'">Текстом</button></div>'
+        +(g.key!=='done'&&g.arr.length>1?'<div class="daybar"><i style="width:'+Math.round(done/g.arr.length*100)+'%"></i></div>':'')+g.arr.map(taskRow).join('')+'</section>'}).join('')
+    :'<div class="empty">'+(q?'Задача не найдена':f==='done'?'Выполненных задач пока нет':'Задач нет'+(store.isAdmin?'. Нажмите «＋», чтобы написать задачи — можно сразу несколько на день.':''))+'</div>');
   document.querySelectorAll('input[name=tf]').forEach(r=>r.onchange=()=>{taskFilter=r.value;render()});
   let byId=id=>(db.tasks||[]).find(t=>t.id===id);
-  if($('tasksText'))$('tasksText').onclick=()=>shareText('Задачи',list.map((t,i)=>(i+1)+'. '+taskText(t)).join('\n\n'));
+  document.querySelectorAll('[data-day-text]').forEach(b=>b.onclick=()=>{let g=groups[+b.dataset.dayText];shareText('Задачи',g.key==='done'?g.arr.map((t,i)=>(i+1)+'. '+taskText(t)).join('\n\n'):dayText(g.label,g.arr))});
   document.querySelectorAll('[data-task-text]').forEach(b=>b.onclick=()=>{let t=byId(b.dataset.taskText);if(t)shareText('Задача',taskText(t))});
   document.querySelectorAll('[data-task-edit]').forEach(b=>b.onclick=()=>taskModal(b.dataset.taskEdit));
-  document.querySelectorAll('[data-task-done]').forEach(b=>b.onclick=async()=>{let t=byId(b.dataset.taskDone);if(!t)return;let done=taskOpen(t);b.disabled=true;
-    try{await api().updateTask(t.id,done?{status:'done',doneBy:myEmail(),doneAt:new Date().toISOString()}:{status:'open',doneBy:'',doneAt:''});toast(done?'Задача выполнена':'Задача снова в работе')}catch(err){console.error(err);b.disabled=false;toast(errText(err))}});
+  document.querySelectorAll('[data-task-check]').forEach(c=>c.onchange=async()=>{let t=byId(c.dataset.taskCheck);if(!t)return;c.disabled=true;
+    try{await setTaskDone(t,c.checked)}catch(err){console.error(err);c.checked=!c.checked;c.disabled=false;toast(errText(err))}});
 }
 function taskModal(id,preText){
   if(adminOnly())return;
   let t=id?(db.tasks||[]).find(z=>z.id===id):null;if(id&&!t)return;
   let who=t?taskWho(t):[],people=staffList(),picked=pickedRows().length;
   who.forEach(e=>{if(!people.some(p=>p.email===e))people.push({email:e,name:staffName(e)})});
-  show('<button class="x" id="close">×</button><h2>'+(t?'Изменить задачу':'Новая задача')+'</h2><form id="taskForm"><div class="field"><label>Что сделать</label><input name="title" required maxlength="160" value="'+esc(t?.title||'')+'" placeholder="Например: собрать щиты на Rixos"></div><div class="field"><label>Подробности</label><textarea name="text" rows="5" maxlength="4000" placeholder="Можно оставить пустым">'+esc(t?.text||preText||'')+'</textarea>'+(picked&&!preText?'<button type="button" class="action small" id="taskPick" style="margin-top:6px">＋ Вставить отобранное ('+picked+')</button>':'')+'</div>'
+  // Новая: каждая строка — отдельная задача на выбранный день. Правка — одна задача.
+  show('<button class="x" id="close">×</button><h2>'+(t?'Изменить задачу':'Новые задачи')+'</h2><form id="taskForm"><div class="field"><label>'+(t?'Что сделать':'Что сделать — каждая задача с новой строки')+'</label>'
+    +(t?'<input name="title" required maxlength="160" value="'+esc(t.title)+'">':'<textarea name="title" rows="5" maxlength="4000" placeholder="Собрать щиты на Rixos&#10;Проверить УЗО на щите 125А&#10;Забрать каппы с театра"></textarea><div class="hint" id="taskCount"></div>')+'</div>'
+    +'<div class="field"><label>Подробности'+(t?'':' (общие для всех)')+'</label><textarea name="text" rows="3" maxlength="4000" placeholder="Можно оставить пустым">'+esc(t?.text||preText||'')+'</textarea>'+(picked&&!preText?'<button type="button" class="action small" id="taskPick" style="margin-top:6px">＋ Вставить отобранное ('+picked+')</button>':'')+'</div>'
     +(people.length?'<div class="field"><label>Кому</label><div class="whochips"><label><input type="checkbox" id="whoAll"'+(who.length?'':' checked')+'><span>Всем</span></label>'+people.map(p=>'<label><input type="checkbox" name="who" value="'+esc(p.email)+'"'+(who.includes(p.email)?' checked':'')+'><span>'+esc(p.name)+'</span></label>').join('')+'</div></div>':'')
-    +'<div class="field"><label>Срок (необязательно)</label><input type="date" name="due" value="'+esc(t?.due||'')+'"></div><div class="foot">'+(t?'<button class="action danger" type="button" id="taskDel">Удалить</button>':'')+'<button class="action" type="button" id="cancel">Отмена</button><button class="action primary" id="taskSave">'+(t?'Сохранить':'Отправить')+'</button></div></form>');
-  let boxes=[...document.querySelectorAll('#taskForm input[name=who]')],all=$('whoAll');
+    +'<div class="field"><label>На какой день</label><input type="date" name="due" value="'+esc(t?t.due||'':todayISO())+'"><div class="hint">Можно стереть — тогда без срока</div></div><div class="foot">'+(t?'<button class="action danger" type="button" id="taskDel">Удалить</button>':'')+'<button class="action" type="button" id="cancel">Отмена</button><button class="action primary" id="taskSave">'+(t?'Сохранить':'Отправить')+'</button></div></form>');
+  let boxes=[...document.querySelectorAll('#taskForm input[name=who]')],all=$('whoAll'),lines=()=>String(document.querySelector('#taskForm [name=title]').value).split('\n').map(x=>x.replace(/^\s*(?:[-•*·]|\d+[.)])\s*/,'').trim()).filter(Boolean).map(x=>x.slice(0,160));
   boxes.forEach(b=>b.onchange=()=>{all.checked=!boxes.some(x=>x.checked)});
   if(all)all.onchange=()=>{if(all.checked)boxes.forEach(b=>b.checked=false);else all.checked=!boxes.some(x=>x.checked)};
-  if($('taskPick'))$('taskPick').onclick=()=>{let ta=document.querySelector('#taskForm textarea');ta.value=(ta.value.trim()?ta.value.trim()+'\n\n':'')+pickedText();$('taskPick').remove()};
-  $('taskForm').onsubmit=async e=>{e.preventDefault();let d=Object.fromEntries(new FormData(e.target)),title=d.title.trim();if(!title)return toast('Напишите, что сделать');
-    let f={title,text:d.text.trim(),assignees:boxes.filter(b=>b.checked).map(b=>b.value),due:d.due||''};
-    let changed=!t||t.title!==f.title||t.text!==f.text||t.due!==f.due||JSON.stringify(taskWho(t).slice().sort())!==JSON.stringify(f.assignees.slice().sort());
-    if(!changed)return hide();
+  if($('taskCount')){let ta=document.querySelector('#taskForm [name=title]'),upd=()=>{let n=lines().length;$('taskCount').textContent=n>1?'Будет создано задач: '+n:'';$('taskSave').textContent=n>1?'Отправить '+n:'Отправить'};ta.oninput=upd;upd();setTimeout(()=>ta.focus(),50)}
+  if($('taskPick'))$('taskPick').onclick=()=>{let ta=document.querySelector('#taskForm [name=text]');ta.value=(ta.value.trim()?ta.value.trim()+'\n\n':'')+pickedText();$('taskPick').remove()};
+  $('taskForm').onsubmit=async e=>{e.preventDefault();let d=Object.fromEntries(new FormData(e.target)),f={text:d.text.trim(),assignees:boxes.filter(b=>b.checked).map(b=>b.value),due:d.due||''};
+    if(t){let title=d.title.trim();if(!title)return toast('Напишите, что сделать');f.title=title;
+      let changed=t.title!==f.title||t.text!==f.text||t.due!==f.due||JSON.stringify(taskWho(t).slice().sort())!==JSON.stringify(f.assignees.slice().sort());if(!changed)return hide()}
+    let ls=t?[]:lines();if(!t&&!ls.length)return toast('Напишите хотя бы одну задачу');if(ls.length>40)return toast('За раз можно до 40 задач');
     $('taskSave').disabled=true;
     try{if(t)await api().updateTask(t.id,{...f,...(taskOpen(t)?{pushPending:true}:{})});
-      else await api().createTask({id:'t-'+Date.now().toString(36)+'-'+Math.random().toString(36).slice(2,7),...f,status:'open',doneBy:'',doneAt:'',createdBy:myEmail(),createdAt:new Date().toISOString(),pushPending:true});
-      hide();toast(t?'Задача сохранена':'Задача отправлена');if(screen!=='Задачи'){screen='Задачи';render();window.scrollTo(0,0)}
+      else{let now=new Date().toISOString(),base=Date.now().toString(36),batch=ls.length>1?'b-'+base+'-'+Math.random().toString(36).slice(2,6):'';
+        let list=ls.map((title,i)=>({id:'t-'+base+'-'+i+'-'+Math.random().toString(36).slice(2,6),title,...f,...(batch?{batch}:{}),status:'open',doneBy:'',doneAt:'',createdBy:myEmail(),createdAt:now,pushPending:true}));
+        await api().createTasks(list)}
+      hide();toast(t?'Задача сохранена':ls.length>1?'Отправлено задач: '+ls.length:'Задача отправлена');if(screen!=='Задачи'){screen='Задачи';render();window.scrollTo(0,0)}
     }catch(err){console.error(err);toast(errText(err))}finally{if($('taskSave'))$('taskSave').disabled=false}};
   if($('taskDel'))$('taskDel').onclick=async()=>{if(!confirm('Удалить задачу «'+t.title+'»?'))return;try{await api().deleteTask(t.id);hide();toast('Задача удалена')}catch(err){console.error(err);toast(errText(err))}};
 }
@@ -708,7 +750,7 @@ function readHash(){if(location.hash!=='#tasks')return;try{history.replaceState(
 const pickedRows=()=>Object.entries(drafts).map(([id,n])=>({x:db.items.find(x=>String(x.id)===id),qty:Number(n)})).filter(r=>r.x&&r.qty>0);
 // Строки {x,qty} → текст по категориям, в том же порядке, что на складе.
 function rowsText(title,rows){
-  let cats=[...new Set([...CAT_ORDER,...db.items.map(i=>i.cat)])].filter(c=>rows.some(r=>r.x.cat===c));
+  let cats=allCats().filter(c=>rows.some(r=>r.x.cat===c));
   return title+'\n'+cats.map(c=>{let order=orderedCategory(c,db.items);return '\n'+c+':\n'+rows.filter(r=>r.x.cat===c).sort((a,b)=>order.indexOf(a.x)-order.indexOf(b.x)).map(r=>'• '+r.x.name+(r.x.size?' ('+r.x.size+')':'')+' — '+r.qty+' '+r.x.unit).join('\n')}).join('\n')+'\n\nВсего позиций: '+rows.length;
 }
 const pickedText=()=>rowsText('Список оборудования'+(addTarget?' · довоз на «'+addTarget.place+'»':''),pickedRows());
