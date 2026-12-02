@@ -143,7 +143,8 @@ const local={
   async deleteEvents(list){let del=new Set(list);db.events=db.events.filter(e=>!del.has(e));saveLocal();render()},
   async createTask(t){db.tasks=[t,...(db.tasks||[])];saveLocal();render()},
   async updateTask(id,f){let t=(db.tasks||[]).find(z=>z.id===id);if(!t)fail('Задача уже удалена');Object.assign(t,f);saveLocal();render()},
-  async deleteTask(id){db.tasks=(db.tasks||[]).filter(z=>z.id!==id);saveLocal();render()}
+  async deleteTask(id){db.tasks=(db.tasks||[]).filter(z=>z.id!==id);saveLocal();render()},
+  async logEvent(e){db.events.unshift(e);saveLocal()}
 };
 
 /* ---------- cloud mode (Firebase) ---------- */
@@ -197,6 +198,7 @@ async function initCloud(cfg){
     },
     async createTask(t){if(!navigator.onLine)fail('Нет интернета — задача не отправлена');await fs.setDoc(fs.doc(fdb,'tasks',t.id),clone(t))},
     async updateTask(id,f){if(!navigator.onLine)fail('Нет интернета — изменение не сохранено');await fs.updateDoc(fs.doc(fdb,'tasks',id),clone(f))},
+    async logEvent(e){await fs.setDoc(fs.doc(eventsCol),{...e,clientTs:e.ts,ts:fs.serverTimestamp()})},
     async deleteTask(id){if(!navigator.onLine)fail('Нет интернета — задача не удалена');await fs.deleteDoc(fs.doc(fdb,'tasks',id))},
     async saveCatOrder(o){if(adminOnly())return;await fs.setDoc(metaRef,{catOrder:o},{merge:true})},
     async createTasks(list){if(!navigator.onLine)fail('Нет интернета — задачи не отправлены');let b=fs.writeBatch(fdb);list.forEach(t=>b.set(fs.doc(fdb,'tasks',t.id),clone(t)));await b.commit()},
@@ -667,26 +669,28 @@ function taskStatusLine(t){
   return t.pushPending?'Уведомление отправляется…':t.pushSent>0?'Уведомление отправлено · устройств: '+t.pushSent:t.pushSent===0?'Уведомление не дошло: у получателей не включён колокольчик':'';
 }
 const DAYW=['вс','пн','вт','ср','чт','пт','сб'];
-function dayLabel(iso){if(!iso)return 'Без срока';let d=new Date(iso+'T00:00:00'),t=todayISO(),diff=Math.round((d-new Date(t+'T00:00:00'))/DAY);
-  let base=d.toLocaleDateString('ru-RU',{day:'numeric',month:'long'});return (diff===0?'Сегодня':diff===1?'Завтра':diff===-1?'Вчера':DAYW[d.getDay()])+', '+base}
+function dayLabel(iso){if(!iso)return 'Задачи без срока';let d=new Date(iso+'T00:00:00'),t=todayISO(),diff=Math.round((d-new Date(t+'T00:00:00'))/DAY);
+  let base=d.toLocaleDateString('ru-RU',{day:'numeric',month:'long'});return 'Задачи на '+base+' · '+(diff===0?'сегодня':diff===1?'завтра':diff===-1?'вчера':DAYW[d.getDay()])}
 const canMark=t=>store.isAdmin||taskMine(t);
-async function setTaskDone(t,done){await api().updateTask(t.id,done?{status:'done',doneBy:myEmail(),doneAt:new Date().toISOString()}:{status:'open',doneBy:'',doneAt:''})}
+// Каждое нажатие галочки пишем в историю: видно, кто отметил, даже если потом сняли.
+async function setTaskDone(t,done){await api().updateTask(t.id,done?{status:'done',doneBy:myEmail(),doneAt:new Date().toISOString()}:{status:'open',doneBy:'',doneAt:''});
+  let who=actorName('');api().logEvent({id:'event-'+uid(),at:new Date().toLocaleString('ru-RU'),ts:Date.now(),taskId:t.id,name:t.title,qty:0,place:'',person:who,action:done?'задача выполнена':'отметка снята',note:(t.due?'задачи на '+fmtDate(t.due):'')+(!done&&t.doneBy?(t.due?' · ':'')+'отмечал: '+staffName(t.doneBy):''),by:store.user?.email||''}).catch(err=>console.warn('task log',err))}
 function taskRow(t){
-  let late=taskLate(t),meta=[taskWhoText(t)!=='всем'?'для: '+taskWhoText(t):'',!taskOpen(t)&&t.doneBy?'сделал: '+staffName(t.doneBy):''].filter(Boolean).map(esc).join(' · ');
+  let late=taskLate(t),meta=taskWhoText(t)!=='всем'?esc('для: '+taskWhoText(t)):'',doneLine=!taskOpen(t)?'<span class="donewho">✓ Отметил: '+esc(t.doneBy?staffName(t.doneBy):'неизвестно')+(t.doneAt?', '+esc(taskTime(t.doneAt)):'')+'</span>':'';
   return '<div class="taskrow'+(taskOpen(t)?'':' done')+(late?' late':'')+'"><label class="tcheck"><input type="checkbox" data-task-check="'+esc(t.id)+'"'+(taskOpen(t)?'':' checked')+(canMark(t)?'':' disabled')+' aria-label="Выполнено"></label>'
-    +'<details><summary><span class="ttitle">'+esc(t.title)+'</span>'+(meta?'<small>'+meta+'</small>':'')+'</summary>'
+    +'<details><summary><span class="ttitle">'+esc(t.title)+'</span>'+doneLine+(meta?'<small>'+meta+'</small>':'')+'</summary>'
     +(t.text?'<div class="tasktext">'+esc(t.text)+'</div>':'')
     +'<div class="outmeta">Кому: '+esc(taskWhoText(t))+(t.createdBy?' · от: '+esc(staffName(t.createdBy)):'')+(t.createdAt?' · '+esc(taskTime(t.createdAt)):'')+'</div>'
     +(taskStatusLine(t)?'<div class="tdline">'+taskStatusLine(t)+'</div>':'')
     +'<div class="taskbtns"><button class="action" data-task-text="'+esc(t.id)+'">Текстом</button>'+(store.isAdmin?'<button class="action" data-task-edit="'+esc(t.id)+'">Изменить</button>':'')+'</div></details></div>';
 }
-const dayText=(label,arr)=>label+' — сделано '+arr.filter(t=>!taskOpen(t)).length+' из '+arr.length+'\n'+arr.map(t=>(taskOpen(t)?'☐ ':'✅ ')+t.title+(taskWho(t).length?' ('+taskWhoText(t)+')':'')).join('\n');
+const dayText=(label,arr)=>label+'\nСделано '+arr.filter(t=>!taskOpen(t)).length+' из '+arr.length+'\n\n'+arr.map(t=>(taskOpen(t)?'☐ ':'✅ ')+t.title+(taskWho(t).length?' ('+taskWhoText(t)+')':'')+(!taskOpen(t)&&t.doneBy?' — отметил '+staffName(t.doneBy)+(t.doneAt?', '+taskTime(t.doneAt):''):'')).join('\n');
 function renderTasks(q){
   let f=taskFilter||(store.isAdmin?'all':'mine'),today=todayISO(),match=t=>[t.title,t.text,taskWhoText(t)].join(' ').toLowerCase().includes(q);
   let groups=[];
   if(f==='done'){
     let list=(db.tasks||[]).filter(t=>!taskOpen(t)&&match(t)).sort((a,b)=>String(b.doneAt||'').localeCompare(String(a.doneAt||'')));
-    if(list.length)groups.push({key:'done',label:'Выполненные',arr:list});
+    if(list.length)groups.push({key:'done',label:'Выполненные задачи',arr:list});
   }else{
     let byDay=new Map;(db.tasks||[]).filter(t=>(f==='all'||taskMine(t))&&match(t)).forEach(t=>{let k=t.due||'';if(!byDay.has(k))byDay.set(k,[]);byDay.get(k).push(t)});
     // Прошедшие дни, где всё сделано, уходят в «Готово»; сегодня и будущее видно целиком; без срока — только несделанное.
