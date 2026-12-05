@@ -70,8 +70,15 @@ def main():
         'limit': 100}})
     r.raise_for_status()
     pending = [x['document'] for x in r.json() if 'document' in x]
-    print('Задач к отправке:', len(pending))
-    if not pending: return
+    # «Вам везут оборудование» и другие разовые уведомления (коллекция notices).
+    r = s.post(docs + ':runQuery', json={'structuredQuery': {
+        'from': [{'collectionId': 'notices'}],
+        'where': {'fieldFilter': {'field': {'fieldPath': 'pushPending'}, 'op': 'EQUAL', 'value': {'booleanValue': True}}},
+        'limit': 50}})
+    notices = [x['document'] for x in r.json() if 'document' in x] if r.ok else []
+    if not r.ok: print('notices', r.status_code)
+    print('Задач к отправке:', len(pending), '· уведомлений:', len(notices))
+    if not pending and not notices: return
 
     r = s.get(docs + '/config/access'); r.raise_for_status()
     staff = {str(e).strip().lower() for e in fields(r.json()).get('emails') or []}
@@ -90,6 +97,30 @@ def main():
         groups.setdefault(task.get('batch') or doc_id, []).append((d, task, doc_id))
 
     failed = False
+    for d in notices:
+        n, doc_id = fields(d), d['name'].rsplit('/', 1)[1]
+        who = {str(e).strip().lower() for e in n.get('to') or []} & staff
+        body = n.get('body') or ''
+        if len(body) > 500: body = body[:497] + '…'
+        data = {'title': n.get('title') or 'Уведомление', 'body': body, 'url': SITE_URL, 'tag': 'notice-' + doc_id[:60]}
+        sent = retry = 0
+        for tok_id, tok in tokens:
+            if str(tok.get('email') or '').lower() not in who: continue
+            r = s.post(f'https://fcm.googleapis.com/v1/projects/{project}/messages:send', json={'message': {
+                'token': tok.get('token') or tok_id,
+                'webpush': {'headers': {'Urgency': 'high', 'TTL': '86400'}, 'data': data}}})
+            if r.ok: sent += 1
+            elif r.status_code in (400, 404) and ('UNREGISTERED' in r.text or 'not a valid FCM' in r.text):
+                s.delete(f'{docs}/pushTokens/{urllib.parse.quote(tok_id, safe="")}')
+            else:
+                retry += 1; print('FCM ошибка', r.status_code, r.text[:200])
+        if retry and not sent:
+            failed = True; continue
+        r = s.patch(f'{docs}/notices/{urllib.parse.quote(doc_id, safe="")}', params=[
+            ('updateMask.fieldPaths', 'pushPending'), ('updateMask.fieldPaths', 'pushSent')], json={'fields': {
+                'pushPending': {'booleanValue': False}, 'pushSent': {'integerValue': str(sent)}}})
+        if not r.ok and r.status_code not in (400, 404, 409): r.raise_for_status()
+        print(f'Уведомление: отправлено устройств: {sent}')
     for key, items in groups.items():
         sent = retry = 0
         live = [t for _, t, _ in items if t.get('status') != 'done']
