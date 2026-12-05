@@ -144,7 +144,8 @@ const local={
   async createTask(t){db.tasks=[t,...(db.tasks||[])];saveLocal();render()},
   async updateTask(id,f){let t=(db.tasks||[]).find(z=>z.id===id);if(!t)fail('Задача уже удалена');Object.assign(t,f);saveLocal();render()},
   async deleteTask(id){db.tasks=(db.tasks||[]).filter(z=>z.id!==id);saveLocal();render()},
-  async logEvent(e){db.events.unshift(e);saveLocal()}
+  async logEvent(e){db.events.unshift(e);saveLocal()},
+  async sendNotice(n){db.notices=[{...n,id:'n-'+uid()},...(db.notices||[])].slice(0,50);saveLocal()}
 };
 
 /* ---------- cloud mode (Firebase) ---------- */
@@ -198,6 +199,8 @@ async function initCloud(cfg){
     },
     async createTask(t){if(!navigator.onLine)fail('Нет интернета — задача не отправлена');await fs.setDoc(fs.doc(fdb,'tasks',t.id),clone(t))},
     async updateTask(id,f){if(!navigator.onLine)fail('Нет интернета — изменение не сохранено');await fs.updateDoc(fs.doc(fdb,'tasks',id),clone(f))},
+    // id начинается со времени — по нему берём последние без отдельного индекса.
+    async sendNotice(n){await fs.setDoc(fs.doc(fdb,'notices','n-'+String(Date.now()).padStart(15,'0')+'-'+Math.random().toString(36).slice(2,8)),clone(n))},
     async logEvent(e){await fs.setDoc(fs.doc(eventsCol),{...e,clientTs:e.ts,ts:fs.serverTimestamp()})},
     async deleteTask(id){if(!navigator.onLine)fail('Нет интернета — задача не удалена');await fs.deleteDoc(fs.doc(fdb,'tasks',id))},
     async saveCatOrder(o){if(adminOnly())return;await fs.setDoc(metaRef,{catOrder:o},{merge:true})},
@@ -224,6 +227,7 @@ async function initCloud(cfg){
     unsub.push(fs.onSnapshot(fs.doc(fdb,'config','access'),s=>{let a=(s.data()||{}).admins;store.isAdmin=Array.isArray(a)&&a.map(e=>String(e).toLowerCase()).includes(String(user.email||'').toLowerCase());let em=(s.data()||{}).emails;store.staff=Array.isArray(em)?[...new Set(em.map(e=>String(e).trim().toLowerCase()))].filter(e=>/^[^\s"'@]+@[^\s"'@]+$/.test(e)):[];let nm=(s.data()||{}).names;store.names=nm&&typeof nm==='object'?nm:{};scheduleRender()},err=>console.error(err)));
     unsub.push(fs.onSnapshot(itemsCol,s=>{db.items=s.docs.map(d=>normalizeItem(d.data()));store.itemsLoaded=true;store.denied=false;scheduleRender()},onErr));
     unsub.push(fs.onSnapshot(fs.collection(fdb,'venues'),s=>{db.venues=s.docs.map(d=>({...d.data(),id:d.id}));scheduleRender()},err=>console.error('venues',err)));
+    unsub.push(fs.onSnapshot(fs.query(fs.collection(fdb,'notices'),fs.where('to','array-contains',String(user.email||'').toLowerCase()),fs.orderBy(fs.documentId()),fs.limitToLast(30)),s=>{if(s.metadata.fromCache)return;db.notices=s.docs.map(d=>({...d.data(),id:d.id}));announceNotices()},err=>console.error('notices',err)));
     unsub.push(fs.onSnapshot(fs.query(fs.collection(fdb,'tasks'),fs.orderBy('createdAt','desc'),fs.limit(150)),s=>{db.tasks=s.docs.map(d=>({...d.data(),id:d.id}));if(!s.metadata.fromCache)announceTasks();scheduleRender()},err=>console.error('tasks',err)));
     unsub.push(fs.onSnapshot(metaRef,s=>{let m=s.data()||{};db.points=Array.isArray(m.points)?m.points:[];db.manualOrder=m.manualOrder||{};db.calcNorms=Array.isArray(m.calcNorms)?m.calcNorms:null;db.catOrder=Array.isArray(m.catOrder)?m.catOrder:null;scheduleRender()},onErr));
   });
@@ -359,13 +363,15 @@ function renderMoves(items,q,type){
   let grouped=new Map;
   entries.filter(e=>(e.place+' '+e.x.name+' '+e.x.size+' '+(e.m.person||'')).toLowerCase().includes(q)).forEach(e=>{let key=type==='out'?e.trip:e.place;if(!grouped.has(key))grouped.set(key,{place:e.place,trip:e.trip,arr:[]});grouped.get(key).arr.push(e)});
   let groups=[...grouped.values()];groups.forEach(g=>{g.td=type==='out'?tripTeardown(g.arr.map(e=>e.m)):'';g.late=isOverdue(g.td)});if(type==='out')groups.sort((a,b)=>(b.late-a.late)||String(a.td||'9').localeCompare(String(b.td||'9')));
-  $('content').innerHTML=groups.length?groups.map(({place,trip,arr,td,late})=>'<details class="outcard'+(late?' late':'')+'"><summary class="outhead"><div><div class="outtitle">'+esc(place)+'</div><div class="outmeta">'+(type==='out'?'Выезд':'Стационар')+' · '+mergeRows(arr).length+' '+plural(mergeRows(arr).length,'позиция','позиции','позиций')+(arr[0].m.person?' · оформил: '+esc(arr[0].m.person):'')+'</div>'+(type==='out'&&venueFor(arr.map(e=>e.m))?'<div class="vline">'+venueLine(venueFor(arr.map(e=>e.m)))+'</div>':'')+(type==='out'?'<div class="tdline">'+(td?'Демонтаж: '+esc(fmtDT(td)):'Время демонтажа не указано')+' <button class="linkbtn" data-trip-td="'+esc(trip)+'">изменить</button></div><button class="linkbtn" data-trip-text="'+esc(trip)+'">Список текстом</button>'+(late?'<div class="latewarn">Не возвращено: демонтаж закончился '+hoursAgo(td)+' назад</div>':''):'')+'</div>'+'<span class="btns">'+(type==='out'?'<button class="action" data-trip-add="'+esc(trip)+'">＋ Довезти</button><button class="action primary" data-trip-return="'+esc(trip)+'">Вернулось на базу</button>':'<button class="action" data-fixed-add="'+esc(place)+'">＋ Добавить</button><button class="action primary" data-fixed-return="'+esc(place)+'">Снять всё с точки</button>')+'</span></summary>'+mergeRows(arr).map(e=>{let g=esc(type==='out'?trip:place);return '<div class="outrow"><span><b>'+esc(e.x.name)+'</b><div class="desc">'+(e.x.size?esc(e.x.size)+' · ':'')+e.qty+' '+esc(e.x.unit)+'</div></span>'+(type==='out'?'<span class="outtools"><button data-partial="'+e.x.id+'" data-grp="'+g+'">Принять часть</button><button data-fault="'+e.x.id+'" data-grp="'+g+'">Неисправно</button></span>':'<button class="action" data-remove-fixed="'+e.x.id+'" data-grp="'+g+'">Снять с точки</button>')+'</div>'}).join('')+'</details>').join(''):'<div class="empty">Здесь пока ничего нет</div>';
+  $('content').innerHTML=groups.length?groups.map(({place,trip,arr,td,late})=>'<details class="outcard'+(late?' late':'')+'"><summary class="outhead"><div><div class="outtitle">'+esc(place)+'</div><div class="outmeta">'+(type==='out'?'Выезд':'Стационар')+' · '+mergeRows(arr).length+' '+plural(mergeRows(arr).length,'позиция','позиции','позиций')+(arr[0].m.person?' · оформил: '+esc(arr[0].m.person):'')+'</div>'+(type==='out'&&venueFor(arr.map(e=>e.m))?'<div class="vline">'+venueLine(venueFor(arr.map(e=>e.m)))+'</div>':'')+(type==='out'?'<div class="tdline">'+(td?'Демонтаж: '+esc(fmtDT(td)):'Время демонтажа не указано')+' <button class="linkbtn" data-trip-td="'+esc(trip)+'">изменить</button></div><button class="linkbtn" data-trip-text="'+esc(trip)+'">Список текстом</button>'+(late?'<div class="latewarn">Не возвращено: демонтаж закончился '+hoursAgo(td)+' назад</div>':''):'')+'</div>'+'<span class="btns">'+(type==='out'?'<button class="action" data-trip-add="'+esc(trip)+'">＋ Довезти</button><button class="action" data-transfer-trip="'+esc(trip)+'">⇄ Перевезти</button><button class="action primary" data-trip-return="'+esc(trip)+'">Вернулось на базу</button>':'<button class="action" data-fixed-add="'+esc(place)+'">＋ Добавить</button><button class="action" data-transfer-station="'+esc(place)+'">⇄ Перевезти</button><button class="action primary" data-fixed-return="'+esc(place)+'">Снять всё с точки</button>')+'</span></summary>'+mergeRows(arr).map(e=>{let g=esc(type==='out'?trip:place);return '<div class="outrow"><span><b>'+esc(e.x.name)+'</b><div class="desc">'+(e.x.size?esc(e.x.size)+' · ':'')+e.qty+' '+esc(e.x.unit)+'</div></span>'+(type==='out'?'<span class="outtools"><button data-partial="'+e.x.id+'" data-grp="'+g+'">Принять часть</button><button data-fault="'+e.x.id+'" data-grp="'+g+'">Неисправно</button></span>':'<button class="action" data-remove-fixed="'+e.x.id+'" data-grp="'+g+'">Снять с точки</button>')+'</div>'}).join('')+'</details>').join(''):'<div class="empty">Здесь пока ничего нет</div>';
 
   document.querySelectorAll('[data-trip-td]').forEach(btn=>btn.onclick=ev=>{ev.preventDefault();ev.stopPropagation();let trip=btn.dataset.tripTd,ms=db.items.flatMap(x=>moveRows(x,'out')).filter(m=>(m.tripId||m.id)===trip),ids=db.items.filter(x=>moveRows(x,'out').some(m=>(m.tripId||m.id)===trip)).map(x=>x.id);if(!ms.length)return;
     show('<button class="x" id="close">×</button><h2>Время демонтажа</h2><p>'+esc(ms[0].place)+'</p><form id="tdForm"><div class="field"><label>Демонтаж закончится</label><input type="datetime-local" id="tdInput" required value="'+toLocalInput(tripTeardown(ms))+'"></div><div class="foot"><button class="action" type="button" id="cancel">Отмена</button><button class="action primary">Сохранить</button></div></form>');
     $('tdForm').onsubmit=async e=>{e.preventDefault();let td=new Date($('tdInput').value);if(isNaN(td))return toast('Укажите дату и время');let iso=td.toISOString();
       let ok=await commit(ids,ctx=>{let first=null;ids.forEach(id=>{let x=ctx.get(id);x.moves.forEach(m=>{if(m.type==='out'&&(m.tripId||m.id)===trip){m.teardownAt=iso;first=first||[x,m]}})});if(!first)fail('Этот выезд уже закрыт');ctx.log(first[0],'демонтаж изменён',0,first[1].place,staffName(store.user?.email)||first[1].person,fmtDT(iso))},'Время демонтажа сохранено');if(ok)hide()}});
   document.querySelectorAll('[data-trip-text]').forEach(btn=>btn.onclick=ev=>{ev.preventDefault();ev.stopPropagation();let g=groups.find(z=>z.trip===btn.dataset.tripText);if(!g)return;let arr=db.items.flatMap(x=>moveRows(x,'out').filter(m=>(m.tripId||m.id)===g.trip).map(m=>({x,m})));shareText('Список выезда',rowsText(g.place+(g.td?'\nДемонтаж: '+fmtDT(g.td):''),mergeRows(arr)),true)});
+  document.querySelectorAll('[data-transfer-trip]').forEach(btn=>btn.onclick=ev=>{ev.preventDefault();ev.stopPropagation();transferModal({kind:'trip',key:btn.dataset.transferTrip})});
+  document.querySelectorAll('[data-transfer-station]').forEach(btn=>btn.onclick=ev=>{ev.preventDefault();ev.stopPropagation();transferModal({kind:'station',key:btn.dataset.transferStation})});
   document.querySelectorAll('[data-trip-add]').forEach(btn=>btn.onclick=ev=>{ev.preventDefault();ev.stopPropagation();let t=btn.dataset.tripAdd,m=db.items.flatMap(x=>moveRows(x,'out')).find(m=>(m.tripId||m.id)===t);if(m)startAdd({kind:'trip',key:t,place:m.place,person:m.person})});
   document.querySelectorAll('[data-fixed-add]').forEach(btn=>btn.onclick=ev=>{ev.preventDefault();ev.stopPropagation();let p=btn.dataset.fixedAdd;startAdd({kind:'station',key:p,place:p})});
   document.querySelectorAll('[data-trip-return]').forEach(btn=>btn.onclick=ev=>{ev.preventDefault();ev.stopPropagation();returnModal(btn.dataset.tripReturn)});
@@ -468,6 +474,61 @@ function returnModal(trip){
     $('retSave').disabled=true;
     let ok=await commit(picked.map(s=>s.id),ctx=>{picked.forEach(s=>{let x=ctx.get(s.id),left=s.n;x.moves.forEach(m=>{if(left>0&&m.type==='out'&&(m.tripId||m.id)===trip){let k=Math.min(left,m.qty);m.qty-=k;left-=k}});if(left>0)fail('«'+x.name+'»: на точке уже меньше, чем отмечено — обновите экран');x.moves=x.moves.filter(m=>m.qty>0);ctx.log(x,'возврат на базу',s.n,place,actorName(s.person))})},missing.length?'Отмеченное возвращено, остальное осталось на точке':'Выезд закрыт — всё на базе',{undo:true});
     if($('retSave'))$('retSave').disabled=false;if(ok)hide()};
+}
+
+/* ---------- перевозка с точки на точку ---------- */
+// Оборудование уезжает с выезда/стационара сразу на другой выезд, стационар или новую точку — минуя склад.
+// Ответственным за точку назначения (кто оформлял тот выезд) приходит уведомление.
+function tripInfo(key){let ms=db.items.flatMap(x=>moveRows(x,'out')).filter(m=>(m.tripId||m.id)===key);if(!ms.length)return null;let m=ms.find(z=>z.byEmail)||ms[0];
+  return {tripId:key,place:m.place||'точка',person:m.person||'',venueId:(ms.find(z=>z.venueId)||{}).venueId||'',teardownAt:tripTeardown(ms)||'',emails:[...new Set(ms.map(z=>String(z.byEmail||'').toLowerCase()).filter(Boolean))]}}
+function transferModal(src){
+  let fromTrip=src.kind==='trip',match=m=>fromTrip?m.type==='out'&&(m.tripId||m.id)===src.key:m.place===src.key;
+  let rows=db.items.map(x=>({x,qty:(fromTrip?moveRows(x,'out'):x.fixed).filter(match).reduce((n,m)=>n+m.qty,0)})).filter(r=>r.qty>0);if(!rows.length)return;
+  let fromName=fromTrip?(tripInfo(src.key)||{}).place||'точка':src.key;
+  let trips=new Map;db.items.forEach(x=>moveRows(x,'out').forEach(m=>{let k=m.tripId||m.id;if(!(fromTrip&&k===src.key)&&!trips.has(k))trips.set(k,tripInfo(k))}));
+  let stations=[...new Set(db.items.flatMap(x=>x.fixed.map(m=>m.place)).filter(p=>p&&!(!fromTrip&&p===src.key)))];
+  let venues=(db.venues||[]).slice().sort((a,b)=>String(a.name).localeCompare(String(b.name),'ru'));
+  let opt=(v,l)=>'<option value="'+esc(v)+'">'+esc(l)+'</option>';
+  show('<button class="x" id="close">×</button><h2>Перевезти с «'+esc(fromName)+'»</h2><p>Отметьте, что увозите, и куда. На склад оборудование не заходит.</p>'
+    +'<div class="checklist">'+rows.map(r=>'<div class="chkrow"><label><input type="checkbox" data-tr="'+r.x.id+'"><span><b>'+esc(r.x.name)+'</b>'+(r.x.size?'<small>'+esc(r.x.size)+'</small>':'')+'</span></label><span class="chkqty"><input type="number" inputmode="numeric" min="1" max="'+r.qty+'" value="'+r.qty+'" data-trq="'+r.x.id+'"><small>из '+r.qty+' '+esc(r.x.unit)+'</small></span></div>').join('')+'</div>'
+    +'<div class="field"><label>Куда</label><select id="trTo"><option value="">Выберите точку</option>'
+    +(trips.size?'<optgroup label="На другой выезд">'+[...trips].map(([k,t])=>opt('trip:'+k,t.place+(t.person?' · '+t.person:'')+(t.teardownAt?' · демонтаж '+fmtDT(t.teardownAt):''))).join('')+'</optgroup>':'')
+    +(stations.length?'<optgroup label="На стационар">'+stations.map(p=>opt('station:'+p,p)).join('')+'</optgroup>':'')
+    +'<optgroup label="Новая точка">'+venues.map(v=>opt('venue:'+v.id,'Новый выезд: '+v.name)).join('')+'<option value="__new">＋ Новый выезд на другую точку…</option><option value="__station">＋ Новая стационарная точка…</option></optgroup></select></div>'
+    +'<div class="field" id="trNameF" style="display:none"><label>Название точки</label><input id="trName" maxlength="120" placeholder="Введите название"></div>'
+    +'<div class="field" id="trTdF" style="display:none"><label>Демонтаж закончится</label><input type="datetime-local" id="trTd"><div class="hint">Через 12 часов после этого времени, если выезд не вернут, придёт напоминание</div></div>'
+    +'<div class="retsum" id="trSum"></div><div class="foot"><button class="action" type="button" id="cancel">Отмена</button><button class="action primary" type="button" id="trSave">Перевезти</button></div>');
+  let cbs=[...document.querySelectorAll('[data-tr]')],sel=$('trTo');
+  let sum=()=>{let on=cbs.filter(c=>c.checked).length;$('trSum').textContent=on?'Отмечено '+on+' из '+rows.length:'Ничего не отмечено'};
+  cbs.forEach(c=>c.onchange=sum);document.querySelectorAll('[data-trq]').forEach(i=>{clearOnFocus(i);i.addEventListener('input',()=>{if(+i.value>0)document.querySelector('[data-tr="'+i.dataset.trq+'"]').checked=true;sum()})});
+  sel.onchange=()=>{let v=sel.value,isNew=v==='__new'||v==='__station',newTrip=v==='__new'||v.startsWith('venue:');$('trNameF').style.display=isNew?'':'none';$('trTdF').style.display=newTrip?'':'none'};sum();
+  $('trSave').onclick=async()=>{
+    let picked=rows.map(r=>({id:r.x.id,name:r.x.name,unit:r.x.unit,max:r.qty,on:document.querySelector('[data-tr="'+r.x.id+'"]').checked,n:readQty(document.querySelector('[data-trq="'+r.x.id+'"]').value,r.qty)})).filter(p=>p.on);
+    if(!picked.length)return toast('Отметьте, что перевозите');let bad=picked.find(p=>!p.n);if(bad)return toast('«'+bad.name+'»: укажите количество от 1 до '+bad.max);
+    let v=sel.value;if(!v)return toast('Выберите, куда везти');
+    let who=actorName(''),me=String(store.user?.email||'').toLowerCase(),dest;
+    if(v.startsWith('trip:')){let t=trips.get(v.slice(5));if(!t)return toast('Этот выезд уже закрыт');dest={kind:'trip',...t}}
+    else if(v.startsWith('station:'))dest={kind:'station',place:v.slice(8),emails:[]};
+    else{let venue=v.startsWith('venue:')?venueById(v.slice(6)):null,name=venue?venue.name:$('trName').value.trim();if(!name)return toast('Укажите название точки');
+      if(v==='__station')dest={kind:'station',place:name,emails:[]};
+      else{let td=new Date($('trTd').value||'');if(isNaN(td))return toast('Укажите, когда закончится демонтаж');
+        dest={kind:'trip',tripId:'ВЫЕЗД-'+Date.now()+'-'+Math.random().toString(36).slice(2,7),place:name,person:who,venueId:venue?venue.id:'',teardownAt:td.toISOString(),emails:me?[me]:[],isNew:true}}}
+    if(dest.place===fromName&&dest.kind===src.kind&&!dest.isNew)return toast('Это та же точка');
+    $('trSave').disabled=true;
+    let route='«'+fromName+'» → «'+dest.place+'»';
+    let ok=await commit(picked.map(p=>p.id),ctx=>{picked.forEach(p=>{let x=ctx.get(p.id),list=fromTrip?x.moves:x.fixed;
+        takeFrom(list.filter(match),()=>true,p.n);if(fromTrip)x.moves=x.moves.filter(m=>m.qty>0);else x.fixed=x.fixed.filter(m=>m.qty>0);
+        let at=new Date().toISOString();
+        if(dest.kind==='trip'){let mv={id:uid(),type:'out',tripId:dest.tripId,place:dest.place,qty:p.n,person:dest.person||who,at,from:fromName};if(dest.venueId)mv.venueId=dest.venueId;if(dest.teardownAt)mv.teardownAt=dest.teardownAt;let em=dest.emails[0]||me;if(em)mv.byEmail=em;x.moves.push(mv)}
+        else x.fixed.push({id:uid(),type:'fixed',place:dest.place,qty:p.n,person:who,at,from:fromName});
+        ctx.log(x,'перевезено',p.n,dest.place,who,'с «'+fromName+'»')});
+      if(dest.kind==='trip'&&dest.isNew)ctx.addPoint(dest.place)},'Перевезено: '+route,{undo:true});
+    if($('trSave'))$('trSave').disabled=false;if(!ok)return;
+    hide();
+    // Уведомление тем, кто отвечает за точку назначения (себе не шлём).
+    let to=(dest.emails||[]).filter(e=>e&&e!==me);
+    if(to.length)api().sendNotice({to,kind:'transfer',title:'Вам везут оборудование',body:'С «'+fromName+'» на «'+dest.place+'»'+(who?' ('+who+')':'')+':'+String.fromCharCode(10)+picked.map(p=>'• '+p.name+' × '+p.n+' '+p.unit).join(String.fromCharCode(10)),createdBy:me,createdAt:new Date().toISOString(),pushPending:true}).catch(err=>{console.error(err);toast('Перевезено, но уведомление не отправилось')});
+    screen=dest.kind==='trip'?'На выезде':'Стационар';render()};
 }
 
 /* ---------- reorder (pointer events: mouse and touch) ---------- */
@@ -782,6 +843,14 @@ function announceTasks(){
   let fresh=seen?openTasks().filter(t=>String(t.createdAt||'')>seen&&t.createdBy!==myEmail()):[];
   try{localStorage.setItem(key,max||new Date().toISOString())}catch(err){}
   if(fresh.length&&screen!=='Задачи')toast(fresh.length===1?'Новая задача: '+fresh[0].title:'Новых задач: '+fresh.length,{label:'Открыть',run:()=>goTasks()});
+}
+// Пока приложение открыто, «вам везут» видно сразу.
+function announceNotices(){
+  let key=KP+'-notices-seen-'+myEmail(),seen='';try{seen=localStorage.getItem(key)||''}catch(err){}
+  let list=(db.notices||[]).slice().sort((a,b)=>String(b.createdAt).localeCompare(String(a.createdAt))),max=list[0]?String(list[0].createdAt):seen;
+  let fresh=seen?list.filter(n=>String(n.createdAt||'')>seen):[];
+  try{localStorage.setItem(key,max&&max>seen?max:(seen||new Date().toISOString()))}catch(err){}
+  if(fresh.length)show('<button class="x" id="close">×</button><h2>'+esc(fresh[0].title||'Уведомление')+'</h2>'+fresh.map(n=>'<div class="notice"><div class="tasktext">'+esc(n.body||'')+'</div><small>'+esc(taskTime(n.createdAt))+'</small></div>').join('')+'<div class="foot"><button class="action" id="cancel">Закрыть</button><button class="action primary" id="noticeGo">К выездам</button></div>'),$('noticeGo').onclick=()=>{hide();screen='На выезде';render();window.scrollTo(0,0)};
 }
 function goTasks(){screen='Задачи';render();window.scrollTo(0,0)}
 function readHash(){if(location.hash!=='#tasks')return;try{history.replaceState(null,'',location.pathname+location.search)}catch(err){}hide();goTasks()}

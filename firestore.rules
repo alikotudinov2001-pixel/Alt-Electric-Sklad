@@ -49,6 +49,11 @@ service cloud.firestore {
         && request.resource.data.doneBy in ['', request.auth.token.email.lower()]);
     }
     // Устройства для пуш-напоминаний: сотрудник записывает только свой токен, читать список нельзя.
+    match /notices/{noticeId} {
+      allow read: if staff();
+      allow create: if staff() && request.resource.data.createdBy == request.auth.token.email.lower() && request.resource.data.pushPending == true;
+      allow update, delete: if admin();
+    }
     match /pushTokens/{tokenId} {
       allow create, update: if staff() && request.resource.data.email == request.auth.token.email.lower();
       allow delete: if staff() && resource.data.email == request.auth.token.email.lower();
