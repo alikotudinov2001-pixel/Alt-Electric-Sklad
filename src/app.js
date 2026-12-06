@@ -44,7 +44,8 @@ let db={items:[],events:[],points:[],manualOrder:{},venues:[],tasks:[]};
 function normalizeItem(x){
   if(['Вводные кабеля','Вводные кабели','95-е кабели'].includes(x.cat))x.cat='Водные кабеля';
   if(x.cat==='32-е кабели')x.cat='32ые кабеля';
-  if(x.cat==='Водные кабеля'&&/сопл|перемычк/i.test(String(x.name||'')))x.cat='Сопли';
+  if(x.cat==='Водные кабеля'&&/сопл/i.test(String(x.name||'')))x.cat='Сопли';
+  if(x.cat==='Сопли'&&/перемычк/i.test(String(x.name||'')))x.cat='Водные кабеля';
   let old=x.name;
   if(old==='Сопля 35')x.size='17 м';else if(old==='Сопля 25')x.size='18 м';
   if(LEGACY_NAMES[old])x.name=LEGACY_NAMES[old];
