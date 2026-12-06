@@ -32,15 +32,19 @@ class Fail extends Error{}
 const fail=msg=>{throw new Fail(msg)};
 
 /* ---------- model ---------- */
-const CAT_ORDER=['Щиты','Водные кабеля','32ые кабеля','Каппы'];
+const CAT_ORDER=['Щиты','Водные кабеля','Сопли','32ые кабеля','Каппы'];
 // Порядок категорий: сначала как расставил админ (meta/app.catOrder), затем стандартный, затем новые.
-const allCats=()=>{let have=new Set(db.items.map(x=>x.cat));return [...new Set([...(Array.isArray(db.catOrder)?db.catOrder:[]),...CAT_ORDER,...db.items.map(x=>x.cat)])].filter(c=>have.has(c)||CAT_ORDER.includes(c))};
+const allCats=()=>{let have=new Set(db.items.map(x=>x.cat)),saved=Array.isArray(db.catOrder)?[...db.catOrder]:[];
+  // стандартная категория, которой нет в сохранённом порядке (например новая «Сопли»), встаёт сразу после своей соседки
+  if(saved.length)CAT_ORDER.forEach((c,i)=>{if(saved.includes(c))return;let prev=CAT_ORDER.slice(0,i).reverse().find(p=>saved.includes(p));saved.splice(prev?saved.indexOf(prev)+1:0,0,c)});
+  return [...new Set([...saved,...CAT_ORDER,...db.items.map(x=>x.cat)])].filter(c=>have.has(c)||CAT_ORDER.includes(c))};
 const LEGACY_NAMES={'Сопля 35':'КГ 35мм²х5 сопля','Сопля 25':'КГ 25мм²х5 сопля','Кабель 25':'КГ 25мм²х5 кабель','Кабель 35':'КГ 35мм²х5 кабель','Кабель 16':'КГ 16мм²х5 кабель','Кабель 10':'КГ 10мм²х5 кабель','Кабель 10 белый':'КГ 10мм²х5 кабель белый','Кабель 10 чёрный':'КГ 10мм²х5 кабель чёрный'};
 let db={items:[],events:[],points:[],manualOrder:{},venues:[],tasks:[]};
 
 function normalizeItem(x){
   if(['Вводные кабеля','Вводные кабели','95-е кабели'].includes(x.cat))x.cat='Водные кабеля';
   if(x.cat==='32-е кабели')x.cat='32ые кабеля';
+  if(x.cat==='Водные кабеля'&&/сопл|перемычк/i.test(String(x.name||'')))x.cat='Сопли';
   let old=x.name;
   if(old==='Сопля 35')x.size='17 м';else if(old==='Сопля 25')x.size='18 м';
   if(LEGACY_NAMES[old])x.name=LEGACY_NAMES[old];
