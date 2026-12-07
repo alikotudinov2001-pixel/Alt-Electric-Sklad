@@ -5,13 +5,15 @@
 Пустой список assignees = всем сотрудникам, кроме автора.
 """
 import json, os, sys, urllib.parse
-from datetime import datetime, timezone
+from datetime import datetime, timezone, timedelta
 
 import requests
 from google.oauth2 import service_account
 from google.auth.transport.requests import Request
 
 SITE_URL = os.environ.get('SITE_URL', './')
+TZ = timezone(timedelta(hours=5))      # Казахстан, UTC+5
+SUMMARY_HOUR = 20                      # вечерний итог задач админам — после 20:00
 
 
 def val(v):
@@ -51,6 +53,68 @@ def message(tasks, key):
     return {'title': title, 'body': body, 'url': SITE_URL + '#tasks', 'tag': 'task-' + key[:60]}
 
 
+def load_tokens(s, docs):
+    tokens, page = [], None
+    while True:
+        r = s.get(docs + '/pushTokens', params={'pageSize': 300, **({'pageToken': page} if page else {})}); r.raise_for_status()
+        j = r.json()
+        tokens += [(d['name'].rsplit('/', 1)[1], fields(d)) for d in j.get('documents', [])]
+        page = j.get('nextPageToken')
+        if not page: break
+    return tokens
+
+
+def push(s, project, docs, tokens, who, data):
+    """Отправить data всем устройствам из who. Возвращает (доставлено, временных ошибок)."""
+    sent = retry = 0
+    for tok_id, tok in tokens:
+        if str(tok.get('email') or '').lower() not in who: continue
+        r = s.post(f'https://fcm.googleapis.com/v1/projects/{project}/messages:send', json={'message': {
+            'token': tok.get('token') or tok_id,
+            'webpush': {'headers': {'Urgency': 'high', 'TTL': '86400'}, 'data': data}}})
+        if r.ok: sent += 1
+        elif r.status_code in (400, 404) and ('UNREGISTERED' in r.text or 'not a valid FCM' in r.text):
+            s.delete(f'{docs}/pushTokens/{urllib.parse.quote(tok_id, safe="")}')   # устройство отписалось
+        else:
+            retry += 1; print('FCM ошибка', r.status_code, r.text[:200])
+    return sent, retry
+
+
+def summary(s, project, docs, now=None):
+    """Раз в день после 20:00: админам — что из задач на сегодня не сделано и у кого."""
+    if now is None and os.environ.get('TASKS_SUMMARY') != '1': return     # включается в tasks.yml
+    now = now or datetime.now(TZ)
+    if now.hour < SUMMARY_HOUR: return
+    today = now.strftime('%Y-%m-%d')
+    mark = f'{docs}/notified/tasks-summary-{today}'
+    if s.get(mark).ok: return                                   # уже отправляли сегодня
+    r = s.post(docs + ':runQuery', json={'structuredQuery': {
+        'from': [{'collectionId': 'tasks'}],
+        'where': {'fieldFilter': {'field': {'fieldPath': 'due'}, 'op': 'EQUAL', 'value': {'stringValue': today}}},
+        'limit': 200}})
+    r.raise_for_status()
+    tasks = [fields(x['document']) for x in r.json() if 'document' in x]
+    left = [t for t in tasks if t.get('status') != 'done']
+    if tasks and left:
+        r = s.get(docs + '/config/access'); r.raise_for_status()
+        acc = fields(r.json())
+        admins = {str(e).strip().lower() for e in acc.get('admins') or []}
+        names = acc.get('names') or {}
+        def name(e):
+            login = str(e).split('@')[0]
+            return str(names.get(login) or login.capitalize())
+        lines = ['• ' + (t.get('title') or '') + (' — ' + ', '.join(name(e) for e in t.get('assignees')) if t.get('assignees') else '') for t in left]
+        body = '\n'.join(lines)
+        if len(body) > 500: body = body[:497] + '…'
+        data = {'title': f'Итог дня: не сделано {len(left)} из {len(tasks)}', 'body': body, 'url': SITE_URL + '#tasks', 'tag': 'summary-' + today}
+        sent, retry = push(s, project, docs, load_tokens(s, docs), admins, data)
+        print(f'Итог дня: не сделано {len(left)} из {len(tasks)}, отправлено устройств: {sent}')
+        if retry and not sent: return                           # попробуем в следующий запуск
+    else:
+        print('Итог дня: задач на сегодня нет или всё сделано' if tasks else 'Итог дня: задач на сегодня нет')
+    s.patch(mark, json={'fields': {'at': {'timestampValue': datetime.now(timezone.utc).strftime('%Y-%m-%dT%H:%M:%SZ')}}})
+
+
 def main():
     if not os.environ.get('FIREBASE_SA'):
         print('Секрет FIREBASE_SA ещё не добавлен — пропускаю'); return
@@ -78,17 +142,15 @@ def main():
     notices = [x['document'] for x in r.json() if 'document' in x] if r.ok else []
     if not r.ok: print('notices', r.status_code)
     print('Задач к отправке:', len(pending), '· уведомлений:', len(notices))
+    try:
+        summary(s, project, docs)
+    except Exception as e:                                       # итог — не главное, отправку задач не ломаем
+        print('Итог дня: ошибка', e)
     if not pending and not notices: return
 
     r = s.get(docs + '/config/access'); r.raise_for_status()
     staff = {str(e).strip().lower() for e in fields(r.json()).get('emails') or []}
-    tokens, page = [], None
-    while True:
-        r = s.get(docs + '/pushTokens', params={'pageSize': 300, **({'pageToken': page} if page else {})}); r.raise_for_status()
-        j = r.json()
-        tokens += [(d['name'].rsplit('/', 1)[1], fields(d)) for d in j.get('documents', [])]
-        page = j.get('nextPageToken')
-        if not page: break
+    tokens = load_tokens(s, docs)
 
     # Задачи, созданные одной пачкой, отправляем одним уведомлением.
     groups = {}
