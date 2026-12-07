@@ -27,3 +27,4 @@ jobs:
         env:
           FIREBASE_SA: ${{ secrets.FIREBASE_SA }}
           SITE_URL: https://alikotudinov2001-pixel.github.io/Alt-Electric-Sklad/
+          TASKS_SUMMARY: '1'
