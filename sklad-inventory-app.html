@@ -207,10 +207,11 @@ async function initCloud(cfg){
       if(!navigator.onLine)fail('Нет интернета — операция не сохранена');
       let res=null;
       await fs.runTransaction(fdb,async tx=>{
-        let map=new Map;
-        for(const id of ids){let s=await tx.get(itemRef(id));if(s.exists())map.set(id,normalizeItem(s.data()))}
+        let map=new Map,raw=new Set;
+        for(const id of ids){let s=await tx.get(itemRef(id));if(s.exists()){raw.add(id);map.set(id,normalizeItem(s.data()))}}
         let pre=new Map([...map].map(([k,v])=>[k,clone(v)])),ctx=makeCtx(map);fn(ctx);res={pre,post:new Map([...map].map(([k,v])=>[k,clone(v)]))};
-        for(const [id,x] of map)tx.set(itemRef(id),clone(x));
+        // Сотрудник по правилам меняет только moves/fixed/checks: пишем только их, чтобы поправки при чтении (например категория «Сопли») не мешали.
+        for(const [id,x] of map){if(store.isAdmin||!raw.has(id))tx.set(itemRef(id),clone(x));else{let u={moves:clone(x.moves),fixed:clone(x.fixed)};if(x.checks!==undefined)u.checks=clone(x.checks);tx.update(itemRef(id),u)}}
         if(ctx.points.length)tx.set(metaRef,{points:fs.arrayUnion(...ctx.points)},{merge:true});
         ctx.events.forEach(e=>tx.set(fs.doc(eventsCol),{...e,clientTs:e.ts,ts:fs.serverTimestamp()}));
       });
@@ -341,7 +342,7 @@ function row(x){
   let cb=checkBadge(x);if(cb)place.push(cb);
   let description='';
   if(x.cat==='32ые кабеля'&&sizeText)description=/^\d+(?:[.,]\d+)?$/.test(sizeText)?sizeText+' метров':sizeText;
-  else if(x.cat==='Водные кабеля'&&sizeText){let m=sizeText.match(/^(\d+(?:[.,]\d+)?)\s*(?:м|метров)?$/i);description=m?m[1]+'м':sizeText.trim()}
+  else if((x.cat==='Водные кабеля'||x.cat==='Сопли')&&sizeText){let m=sizeText.match(/^(\d+(?:[.,]\d+)?)\s*(?:м|метров)?$/i);description=m?m[1]+'м':sizeText.trim()}
   else if(sizeText)description=sizeText;
   let control='<button data-minus="'+x.id+'" aria-label="Меньше">−</button><input data-num="'+x.id+'" type="number" inputmode="numeric" min="0" max="'+available(x)+'" value="'+(drafts[x.id]||0)+'"><button data-plus="'+x.id+'" aria-label="Больше">+</button>';
   let admin=store.isAdmin;
@@ -351,7 +352,7 @@ const cableSize=x=>parseInt(x.name.match(/(95|50|35|25|16|10)/)?.[0]||'0');
 function orderedCategory(cat,items){
   let arr=items.filter(x=>x.cat===cat);
   if(db.manualOrder&&db.manualOrder[cat])arr.sort((a,b)=>(a.sortOrder??999999)-(b.sortOrder??999999));
-  else if(cat==='Водные кабеля')arr.sort((a,b)=>cableSize(b)-cableSize(a));
+  else if(cat==='Водные кабеля'||cat==='Сопли')arr.sort((a,b)=>cableSize(b)-cableSize(a));
   return arr;
 }
 function renderStock(items,q){
@@ -873,6 +874,7 @@ function announceNotices(){
   let list=(db.notices||[]).slice().sort((a,b)=>String(b.createdAt).localeCompare(String(a.createdAt))),max=list[0]?String(list[0].createdAt):seen;
   let fresh=seen?list.filter(n=>String(n.createdAt||'')>seen):[];
   try{localStorage.setItem(key,max&&max>seen?max:(seen||new Date().toISOString()))}catch(err){}
+  if(fresh.length&&$('shade').classList.contains('open')){toast((fresh[0].title||'Уведомление')+': '+String(fresh[0].body||'').split(String.fromCharCode(10))[0],{label:'К выездам',run:()=>{hide();screen='На выезде';render();window.scrollTo(0,0)}});return}
   if(fresh.length)show('<button class="x" id="close">×</button><h2>'+esc(fresh[0].title||'Уведомление')+'</h2>'+fresh.map(n=>'<div class="notice"><div class="tasktext">'+esc(n.body||'')+'</div><small>'+esc(taskTime(n.createdAt))+'</small></div>').join('')+'<div class="foot"><button class="action" id="cancel">Закрыть</button><button class="action primary" id="noticeGo">К выездам</button></div>'),$('noticeGo').onclick=()=>{hide();screen='На выезде';render();window.scrollTo(0,0)};
 }
 function goTasks(){screen='Задачи';render();window.scrollTo(0,0)}
