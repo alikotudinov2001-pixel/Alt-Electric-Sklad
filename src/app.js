@@ -298,7 +298,7 @@ function render(){
   $('sumStock').textContent=stock;$('sumOut').textContent=outPointSet.size;$('sumFixed').textContent=pointSet.size;
   $('title').textContent=screen;$('subtitle').textContent=SUBTITLES[screen];$('subtitle').style.display=SUBTITLES[screen]?'':'none';$('add').style.display=(screen==='Склад'||screen==='Задачи')&&store.isAdmin||screen==='Точки'?'':'none';$('add').textContent=screen==='Точки'?'＋ Новая точка':screen==='Задачи'?'＋ Новая задача':'＋ Новая позиция';$('add').setAttribute('aria-label',$('add').textContent.slice(2));
   let nav=[['Склад',stock],['На выезде',outPointSet.size],['Стационар',pointSet.size],['Ремонт',items.reduce((n,x)=>n+badQty(x)+lostQty(x),0)],['Точки',(db.venues||[]).length],['Задачи',openTasks().length]];
-  document.querySelectorAll('.sum[data-go]').forEach(c=>c.classList.toggle('active',c.dataset.go===screen));
+  document.querySelectorAll('.sum[data-go]').forEach(c=>c.classList.toggle('active',c.dataset.go===screen));document.querySelector('.summary').style.display=['Склад','На выезде','Стационар'].includes(screen)?'':'none';document.documentElement.style.setProperty('--barh',document.querySelector('.bar').offsetHeight+'px');
   let late=overdueTrips();$('nav').innerHTML=nav.map(([s,n])=>`<button data-screen="${s}" class="${screen===s?'active':''}"><span class="nico">${NAV_ICONS[s]}</span><span class="nlong">${s}</span><span class="nshort">${NAV_SHORT[s]||s}</span><em class="${s==='На выезде'&&late||s==='Задачи'&&openTasks().some(taskLate)?'lateem':''}${s==='Склад'||s==='Точки'?' nocount':''}${n?'':' zero'}">${s==='На выезде'&&late?late:n}</em></button>`).join('');
   document.querySelectorAll('[data-screen]').forEach(b=>b.onclick=()=>{if(screen!==b.dataset.screen){screen=b.dataset.screen;render();window.scrollTo(0,0)}});
   let q=$('search').value.toLowerCase().trim();$('search').placeholder=screen==='Склад'?'Найти оборудование…':screen==='Точки'?'Найти точку или адрес…':screen==='Задачи'?'Найти задачу…':'Найти точку или оборудование…';if(screen==='Точки')renderVenues(q);if(screen==='Задачи')renderTasks(q);
@@ -333,7 +333,7 @@ function row(x){
   else if(sizeText)description=sizeText;
   let control='<button data-minus="'+x.id+'" aria-label="Меньше">−</button><input data-num="'+x.id+'" type="number" inputmode="numeric" min="0" max="'+available(x)+'" value="'+(drafts[x.id]||0)+'"><button data-plus="'+x.id+'" aria-label="Больше">+</button>';
   let admin=store.isAdmin;
-  return '<div class="item stock-row" data-item-id="'+x.id+'"><div class="item-name-cell">'+(admin?'<span class="drag-handle" title="Перетащить позицию" aria-label="Перетащить позицию">☰</span>':'')+'<div class="item-label" data-info="'+x.id+'"><div class="iname">'+esc(x.name)+'</div>'+(description?'<div class="desc">'+esc(description)+'</div>':'')+'<div class="stockline">На складе <b>'+available(x)+'</b> из '+x.qty+' '+esc(x.unit)+'</div></div></div><div class="unitcol">'+esc(x.qty)+' '+esc(x.unit)+'</div><div class="unitcol">'+available(x)+' '+esc(x.unit)+'</div><div class="where">'+place.join(' ')+'</div><div class="adjust">'+control+(admin?'<button class="edit" data-edit="'+x.id+'" aria-label="Редактировать">⋯</button>':'')+'</div></div>';
+  return '<div class="item stock-row'+((drafts[x.id]||0)>0?' picked':'')+'" data-item-id="'+x.id+'"><div class="item-name-cell">'+(admin?'<span class="drag-handle" title="Перетащить позицию" aria-label="Перетащить позицию">☰</span>':'')+'<div class="item-label" data-info="'+x.id+'"><div class="iname">'+esc(x.name)+'</div>'+(description?'<div class="desc">'+esc(description)+'</div>':'')+'<div class="stockline">На складе <b>'+available(x)+'</b> из '+x.qty+' '+esc(x.unit)+'</div></div></div><div class="unitcol">'+esc(x.qty)+' '+esc(x.unit)+'</div><div class="unitcol">'+available(x)+' '+esc(x.unit)+'</div><div class="where">'+place.join(' ')+'</div><div class="adjust">'+control+(admin?'<button class="edit" data-edit="'+x.id+'" aria-label="Редактировать">⋯</button>':'')+'</div></div>';
 }
 const cableSize=x=>parseInt(x.name.match(/(95|50|35|25|16|10)/)?.[0]||'0');
 function orderedCategory(cat,items){
@@ -599,7 +599,7 @@ function bindCatReorder(){document.querySelectorAll('.cat-handle').forEach(h=>{h
 /* ---------- picking quantities ---------- */
 // Нажали на поле: 0 исчезает (сразу пишем 5, а не 05/50), другое число выделяется целиком.
 function clearOnFocus(inp){inp.addEventListener('focus',()=>{if(inp.value==='0')inp.value='';else setTimeout(()=>{try{inp.select()}catch(err){}},0)})}
-function updateIssuebar(){let n=Object.values(drafts).filter(v=>v>0).length;$('issuebar').classList.toggle('show',screen==='Склад'&&n>0);$('pickedCount').textContent=`Выбрано позиций: ${n}`;$('issueButton').textContent=addTarget?'Добавить →':'Далее →'}
+function updateIssuebar(){let n=Object.values(drafts).filter(v=>v>0).length;document.querySelectorAll('.stock-row').forEach(r=>r.classList.toggle('picked',(drafts[r.dataset.itemId]||0)>0));$('issuebar').classList.toggle('show',screen==='Склад'&&n>0);$('pickedCount').textContent=`Выбрано позиций: ${n}`;$('issueButton').textContent=addTarget?'Добавить →':'Далее →'}
 function bindAdjust(){
   document.querySelectorAll('[data-num]').forEach(inp=>{
     inp.oninput=()=>{let x=db.items.find(a=>a.id==inp.dataset.num);drafts[x.id]=Math.min(available(x),Math.max(0,Math.floor(+inp.value)||0));updateIssuebar()};
