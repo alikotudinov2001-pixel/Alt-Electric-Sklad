@@ -64,8 +64,7 @@ const moveRows=(x,type)=>x.moves.filter(m=>m.type===type&&m.qty>0);
 const outQty=x=>moveRows(x,'out').reduce((n,m)=>n+m.qty,0);
 const badQty=x=>moveRows(x,'repair').reduce((n,m)=>n+m.qty,0);
 const fixedQty=x=>x.fixed.reduce((n,p)=>n+(+p.qty||0),0);
-const lostQty=x=>moveRows(x,'lost').reduce((n,m)=>n+m.qty,0);
-const committedQty=x=>fixedQty(x)+outQty(x)+badQty(x)+lostQty(x);
+const committedQty=x=>fixedQty(x)+outQty(x)+badQty(x);
 const available=x=>Math.max(0,x.qty-committedQty(x));
 const inventoryIssues=()=>db.items.filter(x=>!Number.isInteger(x.qty)||x.qty<0||committedQty(x)>x.qty||x.moves.some(m=>!Number.isInteger(m.qty))||x.fixed.some(m=>!Number.isInteger(m.qty))).map(x=>x.name+' — занято '+committedQty(x)+' из '+x.qty);
 
@@ -261,7 +260,7 @@ function showLogin(){
 function hideLogin(){$('login').classList.remove('open');$('loginPass').value=''}
 
 /* ---------- rendering ---------- */
-let screen='Склад',opened=new Set(),drafts={},addTarget=null,kitVenue='';
+let screen='Склад',opened=new Set(),drafts={},addTarget=null;
 // Запоминаем вкладку и раскрытые категории, чтобы после закрытия приложение открылось там же.
 const UI_KEY=KP+'-ui',SCREENS=['Склад','Точки','На выезде','Стационар','Ремонт','Задачи'];
 try{let u=JSON.parse(localStorage.getItem(UI_KEY)||'null');if(u){if(SCREENS.includes(u.screen))screen=u.screen;if(Array.isArray(u.opened))opened=new Set(u.opened.map(String))}}catch(err){}
@@ -272,7 +271,7 @@ function rememberPlace(v){if(!v)return;try{localStorage.setItem(RECENT_KEY,JSON.
 
 // Довоз: дополнительная выдача на уже оформленный выезд (тот же tripId) или стационарную точку.
 function startAdd(t){addTarget=t;drafts={};screen='Склад';$('search').value='';$('searchClear').classList.remove('on');render();window.scrollTo(0,0);toast('Выберите, что довезти на «'+t.place+'»')}
-const SUBTITLES={'Склад':'','Задачи':'Поручения сотрудникам','Точки':'Площадки: адрес, подключение, расстояние, каппы','На выезде':'Выдано на мероприятия · можно оформить возврат','Стационар':'Оборудование, закреплённое за точками','Ремонт':'Неисправное и потерянное оборудование'};
+const SUBTITLES={'Склад':'','Задачи':'Поручения сотрудникам','Точки':'Площадки: адрес, подключение, расстояние, каппы','На выезде':'Выдано на мероприятия · можно оформить возврат','Стационар':'Оборудование, закреплённое за точками','Ремонт':'Оборудование с неисправностями · учёт до ремонта'};
 function renderChrome(){
   let cloud=store.mode==='cloud';
   $('userbox').innerHTML=cloud&&store.user?'<button class="themebtn'+(pushOn()?' on':'')+'" id="pushBtn" type="button" title="'+(pushOn()?'Уведомления включены':'Включить уведомления')+'">'+BELL+'</button>':'';
@@ -297,12 +296,12 @@ function render(){
   let items=db.items,outPointSet=new Set(items.flatMap(x=>moveRows(x,'out').map(m=>m.tripId||m.id))),pointSet=new Set(items.flatMap(x=>x.fixed.map(p=>p.place))),stock=items.reduce((a,x)=>a+available(x),0);
   $('sumStock').textContent=stock;$('sumOut').textContent=outPointSet.size;$('sumFixed').textContent=pointSet.size;
   $('title').textContent=screen;$('subtitle').textContent=SUBTITLES[screen];$('subtitle').style.display=SUBTITLES[screen]?'':'none';$('add').style.display=(screen==='Склад'||screen==='Задачи')&&store.isAdmin||screen==='Точки'?'':'none';$('add').textContent=screen==='Точки'?'＋ Новая точка':screen==='Задачи'?'＋ Новая задача':'＋ Новая позиция';$('add').setAttribute('aria-label',$('add').textContent.slice(2));
-  let nav=[['Склад',stock],['На выезде',outPointSet.size],['Стационар',pointSet.size],['Ремонт',items.reduce((n,x)=>n+badQty(x)+lostQty(x),0)],['Точки',(db.venues||[]).length],['Задачи',openTasks().length]];
+  let nav=[['Склад',stock],['На выезде',outPointSet.size],['Стационар',pointSet.size],['Ремонт',items.reduce((n,x)=>n+badQty(x),0)],['Точки',(db.venues||[]).length],['Задачи',openTasks().length]];
   document.querySelectorAll('.sum[data-go]').forEach(c=>c.classList.toggle('active',c.dataset.go===screen));document.querySelector('.summary').style.display=['Склад','На выезде','Стационар'].includes(screen)?'':'none';document.documentElement.style.setProperty('--barh',document.querySelector('.bar').offsetHeight+'px');
   let late=overdueTrips();$('nav').innerHTML=nav.map(([s,n])=>`<button data-screen="${s}" class="${screen===s?'active':''}"><span class="nico">${NAV_ICONS[s]}</span><span class="nlong">${s}</span><span class="nshort">${NAV_SHORT[s]||s}</span><em class="${s==='На выезде'&&late||s==='Задачи'&&openTasks().some(taskLate)?'lateem':''}${s==='Склад'||s==='Точки'?' nocount':''}${n?'':' zero'}">${s==='На выезде'&&late?late:n}</em></button>`).join('');
   document.querySelectorAll('[data-screen]').forEach(b=>b.onclick=()=>{if(screen!==b.dataset.screen){screen=b.dataset.screen;render();window.scrollTo(0,0)}});
   let q=$('search').value.toLowerCase().trim();$('search').placeholder=screen==='Склад'?'Найти оборудование…':screen==='Точки'?'Найти точку или адрес…':screen==='Задачи'?'Найти задачу…':'Найти точку или оборудование…';if(screen==='Точки')renderVenues(q);if(screen==='Задачи')renderTasks(q);
-  if(screen==='Склад')renderStock(items,q);if(screen==='Склад'&&addTarget){$('content').insertAdjacentHTML('afterbegin','<div class="addbanner"><span>Довоз на «<b>'+esc(addTarget.place)+'</b>»: выберите оборудование и нажмите «Добавить»</span><button class="action small" id="addCancel">Отмена</button></div>');$('addCancel').onclick=()=>{addTarget=null;drafts={};render()}}if(screen==='Склад'&&!addTarget&&!q)kitBar();if(screen==='На выезде')renderMoves(items,q,'out');if(screen==='Стационар')renderMoves(items,q,'fixed');if(screen==='Ремонт')renderRepair(items,q);
+  if(screen==='Склад')renderStock(items,q);if(screen==='Склад'&&addTarget){$('content').insertAdjacentHTML('afterbegin','<div class="addbanner"><span>Довоз на «<b>'+esc(addTarget.place)+'</b>»: выберите оборудование и нажмите «Добавить»</span><button class="action small" id="addCancel">Отмена</button></div>');$('addCancel').onclick=()=>{addTarget=null;drafts={};render()}}if(screen==='На выезде')renderMoves(items,q,'out');if(screen==='Стационар')renderMoves(items,q,'fixed');if(screen==='Ремонт')renderRepair(items,q);
   let problems=inventoryIssues();if(problems.length)content.insertAdjacentHTML('afterbegin','<div class="empty warn"><b>Найдены ошибки остатков</b><br>'+problems.map(esc).join('<br>')+'</div>');
   $('add').onclick=()=>screen==='Точки'?venueModal():screen==='Задачи'?taskModal():itemModal();
   Object.keys(drafts).forEach(id=>{let x=items.find(a=>String(a.id)===id);if(!x||drafts[id]>available(x))drafts[id]=x?available(x):0});
@@ -324,7 +323,7 @@ function row(x){
   let place=[],outs=outQty(x),bad=badQty(x);
   if(outs)place.push('<span class="b">'+outs+' на выезде</span>');
   x.fixed.forEach(f=>place.push('<span class="b f">'+esc(f.place)+' · '+f.qty+'</span>'));
-  if(bad)place.push('<span class="b r">'+bad+' неисправно</span>');let lost=lostQty(x);if(lost)place.push('<span class="b r">'+lost+' потеряно</span>');
+  if(bad)place.push('<span class="b r">'+bad+' неисправно</span>');
   if(!place.length)place.push('<span class="home">На складе</span>');
   let cb=checkBadge(x);if(cb)place.push(cb);
   let description='';
@@ -360,14 +359,7 @@ function qtyModal({title,info,label,max,value,button,note,noteLabel,notePh},onSa
 const stale=()=>fail('Запись уже изменена другим сотрудником — проверьте актуальные данные');
 function renderRepair(items,q){
   let entries=items.flatMap(x=>moveRows(x,'repair').map(m=>({x,m}))).filter(({x,m})=>[x.name,x.size,m.note,m.place].join(' ').toLowerCase().includes(q));
-  let losts=items.flatMap(x=>moveRows(x,'lost').map(m=>({x,m}))).filter(({x,m})=>[x.name,x.size,m.note,m.place,'потеряно'].join(' ').toLowerCase().includes(q));
-  let lostHtml=losts.map(({x,m})=>'<section class="outcard repair-card lost-card"><div class="repair-head"><div><div class="outtitle">'+esc(x.name)+(x.size?' <small>'+esc(x.size)+'</small>':'')+'</div><div class="outmeta"><span class="latetxt">Потеряно '+m.qty+' '+esc(x.unit)+'</span> · '+esc(m.place||'Место не указано')+(m.at?' · '+esc(fmtDay(m.at)):'')+(m.person?' · отметил: '+esc(m.person):'')+(m.note?' · '+esc(m.note):'')+'</div></div><span class="btns"><button class="action" data-found="'+x.id+'" data-move="'+esc(m.id)+'">Нашлось</button>'+(store.isAdmin?'<button class="action danger" data-writeoff="'+x.id+'" data-move="'+esc(m.id)+'">Списать</button>':'')+'</span></div></section>').join('');
-  $('content').innerHTML=(lostHtml?'<div class="secttl">Потеряно</div>'+lostHtml+(entries.length?'<div class="secttl">В ремонте</div>':''):'')+(entries.length||lostHtml?entries.map(({x,m})=>'<section class="outcard repair-card"><div class="repair-head"><div><div class="outtitle">'+esc(x.name)+'</div><div class="outmeta">'+esc(m.place||'Место не указано')+' · '+m.qty+' '+esc(x.unit)+' в ремонте'+(m.note?' · '+esc(m.note):'')+'</div></div><button class="action primary" data-repaired="'+x.id+'" data-move="'+esc(m.id)+'">Отремонтировано</button></div></section>').join(''):'<div class="empty">В ремонте и в потерянном ничего нет</div>');
-  let lostMove=(id,mid)=>{let x=db.items.find(a=>a.id===id),m=x&&moveRows(x,'lost').find(a=>String(a.id)===mid);return m?{x,m}:null};
-  document.querySelectorAll('[data-found]').forEach(b=>b.onclick=()=>{let id=+b.dataset.found,mid=b.dataset.move,r=lostMove(id,mid);if(!r)return;
-    qtyModal({title:'Нашлось',info:esc(r.x.name)+' · потеряно '+r.m.qty+' '+esc(r.x.unit),label:'Сколько нашлось и вернулось на склад',max:r.m.qty,value:r.m.qty,button:'Вернуть на склад'},n=>commit([id],ctx=>{let it=ctx.get(id),mv=it.moves.find(a=>String(a.id)===mid&&a.type==='lost');if(!mv)stale();if(n>mv.qty)fail('Потеряно только '+mv.qty);mv.qty-=n;if(!mv.qty)it.moves=it.moves.filter(a=>a!==mv);ctx.log(it,'нашлось',n,mv.place,actorName(mv.person),mv.note)},'Вернулось на склад',{undo:true}))});
-  document.querySelectorAll('[data-writeoff]').forEach(b=>b.onclick=()=>{if(adminOnly())return;let id=+b.dataset.writeoff,mid=b.dataset.move,r=lostMove(id,mid);if(!r)return;
-    qtyModal({title:'Списать',info:esc(r.x.name)+' · потеряно '+r.m.qty+' '+esc(r.x.unit)+'. Общее количество уменьшится, позиция останется в каталоге.',label:'Сколько списать',max:r.m.qty,value:r.m.qty,button:'Списать'},n=>commit([id],ctx=>{let it=ctx.get(id),mv=it.moves.find(a=>String(a.id)===mid&&a.type==='lost');if(!mv)stale();if(n>mv.qty)fail('Потеряно только '+mv.qty);mv.qty-=n;if(!mv.qty)it.moves=it.moves.filter(a=>a!==mv);it.qty=Math.max(0,it.qty-n);ctx.log(it,'списано',n,mv.place,actorName(''),mv.note)},'Списано',{undo:true}))});
+  $('content').innerHTML=entries.length?entries.map(({x,m})=>'<section class="outcard repair-card"><div class="repair-head"><div><div class="outtitle">'+esc(x.name)+'</div><div class="outmeta">'+esc(m.place||'Место не указано')+' · '+m.qty+' '+esc(x.unit)+' в ремонте'+(m.note?' · '+esc(m.note):'')+'</div></div><button class="action primary" data-repaired="'+x.id+'" data-move="'+esc(m.id)+'">Отремонтировано</button></div></section>').join(''):'<div class="empty">В ремонте оборудования нет</div>';
   document.querySelectorAll('[data-repaired]').forEach(b=>b.onclick=()=>{let id=+b.dataset.repaired,mid=b.dataset.move,x=db.items.find(a=>a.id===id),m=x&&moveRows(x,'repair').find(a=>String(a.id)===mid);if(!m)return;
     qtyModal({title:'Вернуть из ремонта',info:esc(x.name)+' · неисправно '+m.qty+' '+esc(x.unit),label:'Сколько отремонтировано',max:m.qty,value:m.qty,button:'Вернуть на склад'},n=>commit([id],ctx=>{let it=ctx.get(id),mv=it.moves.find(a=>String(a.id)===mid&&a.type==='repair');if(!mv)stale();if(n>mv.qty)fail('В ремонте осталось только '+mv.qty);mv.qty-=n;if(!mv.qty)it.moves=it.moves.filter(a=>a!==mv);ctx.log(it,'отремонтировано',n,mv.place,mv.person,mv.note)},'Оборудование возвращено на склад',{undo:true}))});
 }
@@ -377,7 +369,7 @@ function renderMoves(items,q,type){
   let grouped=new Map;
   entries.filter(e=>(e.place+' '+e.x.name+' '+e.x.size+' '+(e.m.person||'')).toLowerCase().includes(q)).forEach(e=>{let key=type==='out'?e.trip:e.place;if(!grouped.has(key))grouped.set(key,{place:e.place,trip:e.trip,arr:[]});grouped.get(key).arr.push(e)});
   let groups=[...grouped.values()];groups.forEach(g=>{g.td=type==='out'?tripTeardown(g.arr.map(e=>e.m)):'';g.late=isOverdue(g.td)});if(type==='out')groups.sort((a,b)=>(b.late-a.late)||String(a.td||'9').localeCompare(String(b.td||'9')));
-  $('content').innerHTML=groups.length?groups.map(({place,trip,arr,td,late})=>'<details class="outcard'+(late?' late':'')+'"><summary class="outhead"><div><div class="outtitle">'+esc(place)+'</div><div class="outmeta">'+(type==='out'?'Выезд':'Стационар')+' · '+mergeRows(arr).length+' '+plural(mergeRows(arr).length,'позиция','позиции','позиций')+(arr[0].m.person?' · оформил: '+esc(arr[0].m.person):'')+'</div>'+(type==='out'&&venueFor(arr.map(e=>e.m))?'<div class="vline">'+venueLine(venueFor(arr.map(e=>e.m)))+'</div>':'')+(type==='out'?'<div class="tdline">'+(td?'Демонтаж: '+esc(fmtDT(td)):'Время демонтажа не указано')+' <button class="linkbtn" data-trip-td="'+esc(trip)+'">изменить</button></div>'+tripNoteLine(trip,arr.map(e=>e.m))+'<button class="linkbtn" data-trip-text="'+esc(trip)+'">Список текстом</button>'+(late?'<div class="latewarn">Не возвращено: демонтаж закончился '+hoursAgo(td)+' назад</div>':''):tripNoteLine(place,arr.map(e=>e.m),'data-station-note'))+'</div>'+'<span class="btns">'+(type==='out'?'<button class="action" data-trip-add="'+esc(trip)+'">＋ Довезти</button><button class="action" data-transfer-trip="'+esc(trip)+'">⇄ Перевезти</button><button class="action primary" data-trip-return="'+esc(trip)+'">Вернулось на базу</button>':'<button class="action" data-fixed-add="'+esc(place)+'">＋ Добавить</button><button class="action" data-transfer-station="'+esc(place)+'">⇄ Перевезти</button><button class="action primary" data-fixed-return="'+esc(place)+'">Снять всё с точки</button>')+'</span></summary>'+mergeRows(arr).map(e=>{let g=esc(type==='out'?trip:place);return '<div class="outrow"><span><b>'+esc(e.x.name)+'</b><div class="desc">'+(e.x.size?esc(e.x.size)+' · ':'')+e.qty+' '+esc(e.x.unit)+'</div></span>'+(type==='out'?'<span class="outtools"><button data-partial="'+e.x.id+'" data-grp="'+g+'">Принять часть</button><button data-fault="'+e.x.id+'" data-grp="'+g+'">Неисправно</button><button data-lost="'+e.x.id+'" data-grp="'+g+'">Потеряно</button></span>':'<button class="action" data-remove-fixed="'+e.x.id+'" data-grp="'+g+'">Снять с точки</button>')+'</div>'}).join('')+'</details>').join(''):'<div class="empty">Здесь пока ничего нет</div>';
+  $('content').innerHTML=groups.length?groups.map(({place,trip,arr,td,late})=>'<details class="outcard'+(late?' late':'')+'"><summary class="outhead"><div><div class="outtitle">'+esc(place)+'</div><div class="outmeta">'+(type==='out'?'Выезд':'Стационар')+' · '+mergeRows(arr).length+' '+plural(mergeRows(arr).length,'позиция','позиции','позиций')+(arr[0].m.person?' · оформил: '+esc(arr[0].m.person):'')+'</div>'+(type==='out'&&venueFor(arr.map(e=>e.m))?'<div class="vline">'+venueLine(venueFor(arr.map(e=>e.m)))+'</div>':'')+(type==='out'?'<div class="tdline">'+(td?'Демонтаж: '+esc(fmtDT(td)):'Время демонтажа не указано')+' <button class="linkbtn" data-trip-td="'+esc(trip)+'">изменить</button></div>'+tripNoteLine(trip,arr.map(e=>e.m))+'<button class="linkbtn" data-trip-text="'+esc(trip)+'">Список текстом</button>'+(late?'<div class="latewarn">Не возвращено: демонтаж закончился '+hoursAgo(td)+' назад</div>':''):tripNoteLine(place,arr.map(e=>e.m),'data-station-note'))+'</div>'+'<span class="btns">'+(type==='out'?'<button class="action" data-trip-add="'+esc(trip)+'">＋ Довезти</button><button class="action" data-transfer-trip="'+esc(trip)+'">⇄ Перевезти</button><button class="action primary" data-trip-return="'+esc(trip)+'">Вернулось на базу</button>':'<button class="action" data-fixed-add="'+esc(place)+'">＋ Добавить</button><button class="action" data-transfer-station="'+esc(place)+'">⇄ Перевезти</button><button class="action primary" data-fixed-return="'+esc(place)+'">Снять всё с точки</button>')+'</span></summary>'+mergeRows(arr).map(e=>{let g=esc(type==='out'?trip:place);return '<div class="outrow"><span><b>'+esc(e.x.name)+'</b><div class="desc">'+(e.x.size?esc(e.x.size)+' · ':'')+e.qty+' '+esc(e.x.unit)+'</div></span>'+(type==='out'?'<span class="outtools"><button data-partial="'+e.x.id+'" data-grp="'+g+'">Принять часть</button><button data-fault="'+e.x.id+'" data-grp="'+g+'">Неисправно</button></span>':'<button class="action" data-remove-fixed="'+e.x.id+'" data-grp="'+g+'">Снять с точки</button>')+'</div>'}).join('')+'</details>').join(''):'<div class="empty">Здесь пока ничего нет</div>';
 
   document.querySelectorAll('[data-trip-td]').forEach(btn=>btn.onclick=ev=>{ev.preventDefault();ev.stopPropagation();let trip=btn.dataset.tripTd,ms=db.items.flatMap(x=>moveRows(x,'out')).filter(m=>(m.tripId||m.id)===trip),ids=db.items.filter(x=>moveRows(x,'out').some(m=>(m.tripId||m.id)===trip)).map(x=>x.id);if(!ms.length)return;
     show('<button class="x" id="close">×</button><h2>Время демонтажа</h2><p>'+esc(ms[0].place)+'</p><form id="tdForm"><div class="field"><label>Демонтаж закончится</label><input type="datetime-local" id="tdInput" required value="'+toLocalInput(tripTeardown(ms))+'"></div><div class="foot"><button class="action" type="button" id="cancel">Отмена</button><button class="action primary">Сохранить</button></div></form>');
@@ -408,8 +400,6 @@ function renderMoves(items,q,type){
     qtyModal({title:'Частичный возврат',info:esc(x.name)+' · на выезде '+total+' '+esc(x.unit),label:'Вернулось на базу',max:total,value:1,button:'Принять'},n=>commit([id],ctx=>{let it=ctx.get(id),r=takeFrom(it.moves,m=>inTrip(m,g),n);it.moves=it.moves.filter(m=>m.qty>0);ctx.log(it,'частичный возврат',n,r.place,actorName(r.person))},'Возврат записан',{undo:true}))});
   document.querySelectorAll('[data-fault]').forEach(btn=>btn.onclick=()=>{let id=+btn.dataset.fault,g=btn.dataset.grp,x=db.items.find(z=>z.id===id),total=x?moveRows(x,'out').filter(m=>inTrip(m,g)).reduce((n,m)=>n+m.qty,0):0;if(!total)return;
     qtyModal({title:'Отметить неисправность',info:esc(x.name)+' · на выезде '+total+' '+esc(x.unit),label:'Количество',max:total,value:1,button:'Сохранить',note:true},(n,note)=>commit([id],ctx=>{let it=ctx.get(id),r=takeFrom(it.moves,m=>inTrip(m,g),n);it.moves=it.moves.filter(m=>m.qty>0);it.moves.push({id:uid(),type:'repair',place:r.place,qty:n,person:r.person,note,at:new Date().toISOString()});ctx.log(it,'неисправность',n,r.place,actorName(r.person),note)},'Отмечено как неисправное',{undo:true}))});
-  document.querySelectorAll('[data-lost]').forEach(btn=>btn.onclick=()=>{let id=+btn.dataset.lost,g=btn.dataset.grp,x=db.items.find(z=>z.id===id),total=x?moveRows(x,'out').filter(m=>inTrip(m,g)).reduce((n,m)=>n+m.qty,0):0;if(!total)return;
-    qtyModal({title:'Отметить потерю',info:esc(x.name)+' · на выезде '+total+' '+esc(x.unit)+'. Позиция уйдёт в «Ремонт → Потеряно»: если найдётся — вернёте на склад.',label:'Сколько потерялось',max:total,value:total,button:'Сохранить',note:true,noteLabel:'Подробности',notePh:'Например: не нашли после демонтажа'},(n,note)=>commit([id],ctx=>{let it=ctx.get(id),r=takeFrom(it.moves,m=>inTrip(m,g),n);it.moves=it.moves.filter(m=>m.qty>0);it.moves.push({id:uid(),type:'lost',place:r.place,qty:n,person:actorName(r.person),note,at:new Date().toISOString()});ctx.log(it,'потеряно',n,r.place,actorName(r.person),note)},'Отмечено как потерянное',{undo:true}))});
   document.querySelectorAll('[data-remove-fixed]').forEach(btn=>btn.onclick=()=>{let id=+btn.dataset.removeFixed,g=btn.dataset.grp,x=db.items.find(z=>z.id===id),total=x?x.fixed.filter(m=>atPoint(m,g)).reduce((n,m)=>n+m.qty,0):0;if(!total)return;
     qtyModal({title:'Снять со стационара',info:esc(x.name)+' · '+esc(g)+' · '+total+' '+esc(x.unit),label:'Количество',max:total,value:total,button:'Снять'},n=>commit([id],ctx=>{let it=ctx.get(id),r=takeFrom(it.fixed,m=>atPoint(m,g),n);it.fixed=it.fixed.filter(m=>m.qty>0);ctx.log(it,'снято со стационара',n,r.place,actorName(r.person))},'Снято со стационарной точки',{undo:true}))});
 }
@@ -426,23 +416,6 @@ const distText=d=>{d=String(d||'').trim();return /^[\d.,]+$/.test(d)?d+' м':d};
 const venueById=id=>(db.venues||[]).find(v=>v.id===id);
 const venueFor=moves=>{let id=(moves.find(m=>m.venueId)||{}).venueId;return (id&&venueById(id))||(db.venues||[]).find(v=>v.name===(moves[0]||{}).place)||null};
 const venueLine=v=>[v.address?esc(v.address):'',venueConns(v).map(c=>esc(c.text||'подключение')+(c.distance?' — '+esc(distText(c.distance)):'')).join('; '),v.kappas!==''&&v.kappas!=null?'капп: '+esc(v.kappas):''].filter(Boolean).join(' · ');
-// «Как в прошлый раз»: последний список выезда на точку (venue.lastKit) подставляется в отбор.
-const kitOf=v=>Array.isArray(v&&v.lastKit)?v.lastKit.filter(k=>db.items.some(x=>x.id===+k.id)&&+k.qty>0):[];
-function kitBar(){
-  if(Object.values(drafts).some(n=>n>0))return;
-  let vs=(db.venues||[]).filter(v=>kitOf(v).length).sort((a,b)=>String(b.lastKitAt||'').localeCompare(String(a.lastKitAt||''))).slice(0,4);if(!vs.length)return;
-  $('content').insertAdjacentHTML('afterbegin','<div class="kitbar"><span>Собрать как в прошлый раз:</span>'+vs.map(v=>'<button type="button" class="kitchip" data-kit="'+esc(v.id)+'">'+esc(v.name)+'<small>'+kitOf(v).length+' поз.</small></button>').join('')+'</div>');
-  document.querySelectorAll('.kitbar [data-kit]').forEach(b=>b.onclick=()=>fillKit(b.dataset.kit));
-}
-function fillKit(vid){
-  let v=venueById(vid),kit=kitOf(v);if(!kit.length)return toast('Для этой точки ещё нет прошлого списка');
-  drafts={};addTarget=null;let short=[];
-  kit.forEach(k=>{let x=db.items.find(i=>i.id===+k.id),want=+k.qty||0,n=Math.min(want,available(x));if(n>0){drafts[x.id]=n;opened.add(x.cat)}if(n<want)short.push(x.name+(x.size?' ('+x.size+')':'')+' — нужно '+want+', на складе '+available(x))});
-  kitVenue=vid;screen='Склад';$('search').value='';$('searchClear').classList.remove('on');render();window.scrollTo(0,0);
-  let n=Object.keys(drafts).length;
-  if(short.length)show('<button class="x" id="close">×</button><h2>Как в прошлый раз · '+esc(v.name)+'</h2><p>Отобрано '+n+' '+plural(n,'позиция','позиции','позиций')+'. Не всё есть на складе:</p><div class="tnote">'+short.map(esc).join('<br>')+'</div><p>Проверьте количество и нажмите «Далее».</p><div class="foot"><button class="action primary" id="cancel">Понятно</button></div>');
-  else toast('Отобрано как в прошлый раз на «'+v.name+'»: '+n+' '+plural(n,'позиция','позиции','позиций')+'. Проверьте и нажмите «Далее»');
-}
 function renderVenues(q){
   let list=[...(db.venues||[])].filter(v=>[v.name,v.address,venueConns(v).map(c=>c.text+' '+c.distance).join(' '),v.note,venueContacts(v).map(c=>c.name+' '+c.phone).join(' ')].join(' ').toLowerCase().includes(q)).sort((a,b)=>String(a.name).localeCompare(String(b.name),'ru'));
   let active=new Map;db.items.forEach(x=>moveRows(x,'out').forEach(m=>{let v=m.venueId||((db.venues||[]).find(z=>z.name===m.place)||{}).id;if(v){if(!active.has(v))active.set(v,new Set);active.get(v).add(m.tripId||m.id)}}));
@@ -450,9 +423,8 @@ function renderVenues(q){
     +'<div class="vconns"><div class="vlabel">Подключения</div>'+(cs.length?cs.map(c=>'<div class="vconn"><span>'+esc(c.text||'—')+'</span><span class="vcr"><b>'+esc(distText(c.distance)||'')+'</b><button type="button" class="calcbtn" data-calc-len="'+esc(firstLen(c.distance))+'" data-calc-title="'+esc(v.name+(c.text?' · '+c.text:''))+'" aria-label="Рассчитать кабель">⚡</button></span></div>').join(''):'<div class="vconn"><span>—</span></div>')+'</div>'
     +'<div class="vgrid one"><div><span>Капп нужно</span><b>'+(v.kappas===''||v.kappas==null?'—':esc(v.kappas))+'</b></div></div>'
     +(venueContacts(v).length?'<div class="vconns"><div class="vlabel">Контакты</div>'+venueContacts(v).map(contactHtml).join('')+'</div>':'')
-    +(v.note?'<div class="vnote">'+esc(v.note)+'</div>':'')+(kitOf(v).length?'<div class="vkit"><span>Прошлый выезд: '+kitOf(v).length+' '+plural(kitOf(v).length,'позиция','позиции','позиций')+(v.lastKitAt?' · '+esc(fmtDay(v.lastKitAt)):'')+'</span><button type="button" class="action small" data-kit="'+esc(v.id)+'">Собрать так же</button></div>':'')+'<div class="vfoot">'+(v.address?'<a href="https://2gis.kz/search/'+encodeURIComponent(v.address)+'" target="_blank" rel="noopener">Открыть в 2ГИС</a>':'<span></span>')+(active.get(v.id)?'<span class="vbusy">Сейчас здесь выезд: '+active.get(v.id).size+'</span>':'')+'</div></section>'}).join(''):'<div class="empty">'+(q?'Точка не найдена':'Точек пока нет. Нажмите «＋ Новая точка», чтобы добавить площадку с адресом и подключениями.')+'</div>';
+    +(v.note?'<div class="vnote">'+esc(v.note)+'</div>':'')+'<div class="vfoot">'+(v.address?'<a href="https://2gis.kz/search/'+encodeURIComponent(v.address)+'" target="_blank" rel="noopener">Открыть в 2ГИС</a>':'<span></span>')+(active.get(v.id)?'<span class="vbusy">Сейчас здесь выезд: '+active.get(v.id).size+'</span>':'')+'</div></section>'}).join(''):'<div class="empty">'+(q?'Точка не найдена':'Точек пока нет. Нажмите «＋ Новая точка», чтобы добавить площадку с адресом и подключениями.')+'</div>';
   document.querySelectorAll('[data-venue-edit]').forEach(b=>b.onclick=()=>venueModal(b.dataset.venueEdit));
-  document.querySelectorAll('.vkit [data-kit]').forEach(b=>b.onclick=()=>fillKit(b.dataset.kit));
   document.querySelectorAll('[data-calc-len]').forEach(b=>b.onclick=()=>calcModal({len:b.dataset.calcLen,title:b.dataset.calcTitle}));
 }
 function venueModal(id){
@@ -467,7 +439,7 @@ function venueModal(id){
   $('venueForm').onsubmit=async e=>{e.preventDefault();let d=Object.fromEntries(new FormData(e.target)),name=d.name.trim();if(!name)return toast('Укажите название');
     let connections=[...document.querySelectorAll('#connList .connrow')].map(r=>({text:r.querySelector('.connText').value.trim(),distance:r.querySelector('.connDist').value.trim()})).filter(c=>c.text||c.distance);
     let contacts=[...document.querySelectorAll('#ctList .connrow')].map(r=>({name:r.querySelector('.ctName').value.trim(),phone:r.querySelector('.ctPhone').value.trim()})).filter(c=>c.name||c.phone);
-    let nv={id:v?.id||'v-'+Date.now().toString(36)+'-'+Math.random().toString(36).slice(2,7),name,address:d.address.trim(),connections,contacts,kappas:d.kappas.trim(),note:d.note.trim(),updatedBy:store.user?staffName(store.user.email):'',updatedAt:new Date().toISOString(),...(v&&v.lastKit?{lastKit:v.lastKit,lastKitAt:v.lastKitAt||'',lastKitTrip:v.lastKitTrip||''}:{})};
+    let nv={id:v?.id||'v-'+Date.now().toString(36)+'-'+Math.random().toString(36).slice(2,7),name,address:d.address.trim(),connections,contacts,kappas:d.kappas.trim(),note:d.note.trim(),updatedBy:store.user?staffName(store.user.email):'',updatedAt:new Date().toISOString()};
     $('venueSave').disabled=true;try{await api().saveVenue(nv);hide();toast('Точка сохранена')}catch(err){console.error(err);toast(errText(err))}finally{if($('venueSave'))$('venueSave').disabled=false}};
   if($('venueDel'))$('venueDel').onclick=async()=>{if(!confirm('Удалить точку «'+v.name+'»? Выезды на неё останутся.'))return;try{await api().deleteVenue(v.id);hide();toast('Точка удалена')}catch(err){console.error(err);toast(errText(err))}};
 }
@@ -482,7 +454,6 @@ async function itemInfo(id){
   let body=sec('На складе',avail?line('База',avail,''):'')
     +sec('На выезде',outs.map(m=>line(m.place||'—',m.qty,[m.person?'оформил: '+esc(m.person):'',m.at?'с '+fmtDay(m.at):'',m.teardownAt?'демонтаж '+esc(fmtDT(m.teardownAt)):''].filter(Boolean).join(' · ')+(isOverdue(m.teardownAt)?' · <span class="latetxt">просрочено</span>':''))).join(''))
     +sec('Стационар',x.fixed.map(m=>line(m.place||'—',m.qty,[m.person?'оформил: '+esc(m.person):'',m.at?'с '+fmtDay(m.at):''].filter(Boolean).join(' · '))).join(''))
-    +sec('Потеряно',moveRows(x,'lost').map(m=>line(m.place||'—',m.qty,[m.note?esc(m.note):'',m.at?'с '+fmtDay(m.at):''].filter(Boolean).join(' · '))).join(''))
     +sec('В ремонте',reps.map(m=>line(m.place||'—',m.qty,[m.note?esc(m.note):'',m.at?'с '+fmtDay(m.at):''].filter(Boolean).join(' · '))).join(''));
   show('<button class="x" id="close">×</button><h2>'+esc(x.name)+'</h2><p>'+(x.size?esc(x.size)+' · ':'')+'всего '+x.qty+' '+esc(x.unit)+', на складе '+avail+(x.note?'<br>'+esc(x.note):'')+'</p>'+body+checksSection(x)+'<div class="infosec"><div class="infoh">История</div><div id="itemHist"><div class="hint">Загрузка…</div></div></div><div class="foot"><button class="action" id="cancel">Закрыть</button></div>');
   if($('checkAdd'))$('checkAdd').onclick=()=>checkModal(id);
@@ -960,7 +931,7 @@ function issueModal(){
   let points=[...new Set([...(db.points||[]),...db.items.flatMap(x=>moveRows(x,'out').map(m=>m.place)).filter(Boolean)])];
   let trips=new Map;db.items.forEach(x=>moveRows(x,'out').forEach(m=>{let k=m.tripId||m.id;if(!trips.has(k))trips.set(k,{place:m.place,person:m.person,teardownAt:''});let t=trips.get(k);if(m.teardownAt&&m.teardownAt>t.teardownAt)t.teardownAt=m.teardownAt}));
   let stations=[...new Set(db.items.flatMap(x=>x.fixed.map(m=>m.place)).filter(Boolean))];
-  let pre=addTarget?(addTarget.kind==='trip'?'trip:'+addTarget.key:'station:'+addTarget.place):kitVenue&&venueById(kitVenue)?'venue:'+kitVenue:'';
+  let pre=addTarget?(addTarget.kind==='trip'?'trip:'+addTarget.key:'station:'+addTarget.place):'';
   let recent=addTarget?[]:recentPlaces().map(v=>{if(v.startsWith('venue:')){let z=venueById(v.slice(6));return z?[v,z.name+(z.address?' · '+z.address:'')]:null}return points.includes(v)?[v,v]:null}).filter(Boolean);
   let opt=(v,label)=>`<option value="${esc(v)}" ${pre===v?'selected':''}>${esc(label)}</option>`;
   let fixedPerson=store.mode==='cloud'&&store.user?staffName(store.user.email):'',lastPerson='';try{lastPerson=localStorage.getItem('sklad-person')||''}catch(err){}
@@ -981,11 +952,6 @@ function issueModal(){
     },extra?'Довоз оформлен':station?'Стационар оформлен':'Выезд оформлен',{undo:true});
     if($('issueSave'))$('issueSave').disabled=false;
     if(ok&&!extra&&!station)rememberPlace(venue?'venue:'+venue.id:place);
-    // Запоминаем список для точки: в следующий раз — «Собрать как в прошлый раз».
-    if(ok&&!station){let kv=venue||(tripAdd?venueFor(db.items.flatMap(x=>moveRows(x,'out')).filter(m=>(m.tripId||m.id)===tripId)):null);
-      if(kv){let kit=picked.map(([x,n])=>({id:x.id,qty:n}));if(tripAdd&&kv.lastKitTrip===tripId&&Array.isArray(kv.lastKit)){let m=new Map(kv.lastKit.map(k=>[+k.id,+k.qty||0]));kit.forEach(k=>m.set(k.id,(m.get(k.id)||0)+k.qty));kit=[...m].map(([id,qty])=>({id,qty}))}
-        if(!tripAdd||kv.lastKitTrip===tripId)api().saveVenue({...kv,lastKit:kit,lastKitAt:new Date().toISOString(),lastKitTrip:tripId}).catch(err=>console.warn('kit',err))}}
-    if(ok)kitVenue='';
     if(ok){drafts={};addTarget=null;hide();screen=station?'Стационар':'На выезде';render();if(!station)safetyNotice()}};
 }
 
@@ -1028,7 +994,7 @@ function histGroupHtml(g,i){
   let qty=r=>r.qty?r.qty+(r.unit?' '+esc(r.unit):''):'';
   // Без точки (правка позиции, проверка) или без количества (перенос демонтажа) раскрывать нечего — обычная строка.
   if(!g.place||rows.every(r=>!r.qty)){let r=rows[0];return '<div class="histop plain"><div class="histhead"><b>'+esc(g.place||r.name+(r.size?' ('+r.size+')':''))+'</b><span class="histact">'+esc(act)+(qty(r)&&!g.place?' · '+qty(r):'')+'</span><small>'+meta+(r.note?' · '+esc(r.note):'')+'</small></div>'+del+'</div>'}
-  return '<details class="histop"><summary><div class="histhead"><b>'+esc(g.place)+'</b><span class="histact a-'+(g.action==='выезд'||g.action==='довоз'?'out':g.action==='стационар'?'fix':g.action==='неисправность'||g.action==='потеряно'||g.action==='списано'?'bad':'in')+'">'+esc(act)+'</span><small>'+meta+' · '+rows.length+' '+plural(rows.length,'позиция','позиции','позиций')+'</small></div></summary>'
+  return '<details class="histop"><summary><div class="histhead"><b>'+esc(g.place)+'</b><span class="histact a-'+(g.action==='выезд'||g.action==='довоз'?'out':g.action==='стационар'?'fix':g.action==='неисправность'?'bad':'in')+'">'+esc(act)+'</span><small>'+meta+' · '+rows.length+' '+plural(rows.length,'позиция','позиции','позиций')+'</small></div></summary>'
     +rows.map(r=>'<div class="wherow"><span><b>'+esc(r.name)+'</b>'+(r.size||r.note?'<small>'+[r.size,r.note].filter(Boolean).map(esc).join(' · ')+'</small>':'')+'</span><span class="whq">'+qty(r)+'</span></div>').join('')+del+'</details>';
 }
 function showHistory(events){
