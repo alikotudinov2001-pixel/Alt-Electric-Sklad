@@ -885,7 +885,7 @@ const remOpen=r=>r.status!=='done';
 const remDue=r=>remOpen(r)&&r.at&&new Date(r.at)<=new Date();
 const remCanEdit=r=>store.isAdmin||remMine(r);
 function remBadge(){let b=$('remBtn');if(!b)return;let mine=(db.reminders||[]).filter(r=>remOpen(r)&&remMine(r)),due=mine.filter(remDue).length;
-  b.querySelector('em').textContent=due||mine.length||'';b.querySelector('em').className=due?'due':mine.length?'':'zero'}
+  b.querySelector('strong').textContent=mine.length;b.classList.toggle('due',!!due);b.querySelector('small').textContent=due?'пора: '+due:''}
 function remWhen(iso){let d=new Date(iso);if(isNaN(d))return '';let t=d.toLocaleTimeString('ru-RU',{hour:'2-digit',minute:'2-digit'}),k=toLocalInput(iso).slice(0,10),now=new Date(),z=n=>toLocalInput(new Date(now.getFullYear(),now.getMonth(),now.getDate()+n).toISOString()).slice(0,10);
   return (k===z(0)?'сегодня':k===z(1)?'завтра':k===z(-1)?'вчера':d.toLocaleDateString('ru-RU',{day:'numeric',month:'long'}))+', '+t}
 function remRow(r){
@@ -938,7 +938,7 @@ function remCheckDue(){
   $('remLater').onclick=async()=>{let iso=new Date(Date.now()+36e5).toISOString();try{for(const r of fresh){await api().updateReminder(r.id,{at:iso,pushPending:true});try{localStorage.removeItem(KP+'-rem-seen-'+r.id)}catch(err){}}hide();remBadge();toast('Напомню через час')}catch(err){toast(errText(err))}};
 }
 (function(){let tr=document.querySelector('.topright');if(!tr)return;
-  let b=document.createElement('button');b.className='themebtn rembtn';b.id='remBtn';b.type='button';b.title='Напоминалка';b.setAttribute('aria-label','Напоминалка');b.innerHTML=ALARM+'<em class="zero"></em>';
+  let b=document.createElement('button');b.className='sum rembtn';b.id='remBtn';b.type='button';b.title='Напоминалка';b.setAttribute('aria-label','Напоминалка');b.innerHTML='<span>'+ALARM+'Напоминалка</span><strong>0</strong><small></small>';
   b.onclick=e=>{e.stopPropagation();remindersModal()};tr.insertBefore(b,tr.firstChild);
   setInterval(remCheckDue,30000)})();
 function goTasks(){screen='Задачи';render();window.scrollTo(0,0)}
