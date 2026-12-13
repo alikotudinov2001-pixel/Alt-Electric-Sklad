@@ -48,6 +48,14 @@ service cloud.firestore {
         && request.resource.data.status in ['open', 'done']
         && request.resource.data.doneBy in ['', request.auth.token.email.lower()]);
     }
+    // Напоминалка: пишет любой сотрудник от своего имени, видят все; менять и удалять — автор или админ.
+    match /reminders/{remId} {
+      allow read: if staff();
+      allow create: if staff() && request.resource.data.createdBy == request.auth.token.email.lower();
+      allow update: if admin() || (staff() && resource.data.createdBy == request.auth.token.email.lower()
+        && request.resource.data.createdBy == resource.data.createdBy);
+      allow delete: if admin() || (staff() && resource.data.createdBy == request.auth.token.email.lower());
+    }
     // Устройства для пуш-напоминаний: сотрудник записывает только свой токен, читать список нельзя.
     match /notices/{noticeId} {
       allow read: if staff();

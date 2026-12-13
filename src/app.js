@@ -138,7 +138,7 @@ const local={
     saveLocal();render();return {pre,post:new Map([...map].map(([k,v])=>[k,clone(v)]))};
   },
   async reorder(cat,ids){ids.forEach((id,i)=>{let x=db.items.find(a=>a.id===id);if(x)x.sortOrder=i});db.manualOrder={...db.manualOrder,[cat]:true};saveLocal();render()},
-  async replaceAll(nd){try{localStorage.setItem(RESTORE_KEY,JSON.stringify(db))}catch(err){}let keep={calcNorms:db.calcNorms,tasks:db.tasks,catOrder:db.catOrder};db=nd;db.venues=db.venues||[];if(!db.calcNorms&&keep.calcNorms)db.calcNorms=keep.calcNorms;db.tasks=db.tasks||keep.tasks||[];if(!db.catOrder&&keep.catOrder)db.catOrder=keep.catOrder;saveLocal();render()},
+  async replaceAll(nd){try{localStorage.setItem(RESTORE_KEY,JSON.stringify(db))}catch(err){}let keep={calcNorms:db.calcNorms,tasks:db.tasks,catOrder:db.catOrder,reminders:db.reminders};db=nd;db.venues=db.venues||[];if(!db.calcNorms&&keep.calcNorms)db.calcNorms=keep.calcNorms;db.tasks=db.tasks||keep.tasks||[];if(!db.catOrder&&keep.catOrder)db.catOrder=keep.catOrder;saveLocal();render()},
   async saveVenue(v){db.venues=db.venues||[];let i=db.venues.findIndex(z=>z.id===v.id);if(i>=0)db.venues[i]=v;else db.venues.push(v);saveLocal();render()},
   async deleteVenue(id){db.venues=(db.venues||[]).filter(z=>z.id!==id);saveLocal();render()},
   async saveNorms(n){db.calcNorms=n;saveLocal()},
@@ -149,6 +149,9 @@ const local={
   async createTask(t){db.tasks=[t,...(db.tasks||[])];saveLocal();render()},
   async updateTask(id,f){let t=(db.tasks||[]).find(z=>z.id===id);if(!t)fail('Задача уже удалена');Object.assign(t,f);saveLocal();render()},
   async deleteTask(id){db.tasks=(db.tasks||[]).filter(z=>z.id!==id);saveLocal();render()},
+  async saveReminder(r){db.reminders=[r,...(db.reminders||[])];saveLocal();remBadge()},
+  async updateReminder(id,f){let r=(db.reminders||[]).find(z=>z.id===id);if(!r)fail('Напоминание уже удалено');Object.assign(r,f);saveLocal();remBadge()},
+  async deleteReminder(id){db.reminders=(db.reminders||[]).filter(z=>z.id!==id);saveLocal();remBadge()},
   async logEvent(e){db.events.unshift(e);saveLocal()},
   async sendNotice(n){db.notices=[{...n,id:'n-'+uid()},...(db.notices||[])].slice(0,50);saveLocal()}
 };
@@ -209,6 +212,9 @@ async function initCloud(cfg){
     async sendNotice(n){await fs.setDoc(fs.doc(fdb,'notices','n-'+String(Date.now()).padStart(15,'0')+'-'+Math.random().toString(36).slice(2,8)),clone(n))},
     async logEvent(e){await fs.setDoc(fs.doc(eventsCol),{...e,clientTs:e.ts,ts:fs.serverTimestamp()})},
     async deleteTask(id){if(!navigator.onLine)fail('Нет интернета — задача не удалена');await fs.deleteDoc(fs.doc(fdb,'tasks',id))},
+    async saveReminder(r){if(!navigator.onLine)fail('Нет интернета — напоминание не сохранено');await fs.setDoc(fs.doc(fdb,'reminders',r.id),clone(r))},
+    async updateReminder(id,f){if(!navigator.onLine)fail('Нет интернета — изменение не сохранено');await fs.updateDoc(fs.doc(fdb,'reminders',id),clone(f))},
+    async deleteReminder(id){if(!navigator.onLine)fail('Нет интернета — напоминание не удалено');await fs.deleteDoc(fs.doc(fdb,'reminders',id))},
     async saveCatOrder(o){if(adminOnly())return;await fs.setDoc(metaRef,{catOrder:o},{merge:true})},
     async createTasks(list){if(!navigator.onLine)fail('Нет интернета — задачи не отправлены');let b=fs.writeBatch(fdb);list.forEach(t=>b.set(fs.doc(fdb,'tasks',t.id),clone(t)));await b.commit()},
     async saveNorms(n){await fs.setDoc(metaRef,{calcNorms:n},{merge:true})},
@@ -226,7 +232,7 @@ async function initCloud(cfg){
   };
   authM.onAuthStateChanged(auth,user=>{
     unsub.forEach(f=>f());unsub=[];store.user=user;store.denied=false;store.itemsLoaded=false;store.isAdmin=false;
-    db={items:[],events:[],points:[],manualOrder:{},venues:[],tasks:[]};
+    db={items:[],events:[],points:[],manualOrder:{},venues:[],tasks:[],reminders:[]};
     if(!user){showLogin();render();return}
     hideLogin();render();
     try{if(window.Notification&&Notification.permission==='granted'&&localStorage.getItem('sklad-push'))cloud.registerPush().catch(err=>console.warn('push refresh',err))}catch(err){}
@@ -235,6 +241,7 @@ async function initCloud(cfg){
     unsub.push(fs.onSnapshot(fs.collection(fdb,'venues'),s=>{db.venues=s.docs.map(d=>({...d.data(),id:d.id}));scheduleRender()},err=>console.error('venues',err)));
     unsub.push(fs.onSnapshot(fs.query(fs.collection(fdb,'notices'),fs.where('to','array-contains',String(user.email||'').toLowerCase()),fs.orderBy(fs.documentId()),fs.limitToLast(30)),s=>{if(s.metadata.fromCache)return;db.notices=s.docs.map(d=>({...d.data(),id:d.id}));announceNotices()},err=>console.error('notices',err)));
     unsub.push(fs.onSnapshot(fs.query(fs.collection(fdb,'tasks'),fs.orderBy('createdAt','desc'),fs.limit(150)),s=>{db.tasks=s.docs.map(d=>({...d.data(),id:d.id}));if(!s.metadata.fromCache)announceTasks();scheduleRender()},err=>console.error('tasks',err)));
+    unsub.push(fs.onSnapshot(fs.query(fs.collection(fdb,'reminders'),fs.orderBy('createdAt','desc'),fs.limit(300)),s=>{db.reminders=s.docs.map(d=>({...d.data(),id:d.id}));if(!s.metadata.fromCache)remCheckDue();else remBadge()},err=>console.error('reminders',err)));
     unsub.push(fs.onSnapshot(metaRef,s=>{let m=s.data()||{};db.points=Array.isArray(m.points)?m.points:[];db.manualOrder=m.manualOrder||{};db.calcNorms=Array.isArray(m.calcNorms)?m.calcNorms:null;db.catOrder=Array.isArray(m.catOrder)?m.catOrder:null;scheduleRender()},onErr));
   });
   return cloud;
@@ -281,7 +288,7 @@ function renderChrome(){
   if($('logout'))$('logout').onclick=()=>{if(confirm('Выйти из аккаунта на этом устройстве?'))store.cloud.signOut()};
   $('bottomnote').textContent=cloud?'Данные общие для всех сотрудников и обновляются автоматически.':'Данные хранятся только в этом браузере. Для общей работы откройте облачную версию приложения.';
 }
-function render(){
+function render(){try{remBadge()}catch(err){}
   renderChrome();
   let cloud=store.mode==='cloud',content=$('content');
   if(cloud&&(store.error||!store.user||store.denied||!store.itemsLoaded)){
@@ -867,8 +874,75 @@ function announceNotices(){
   if(fresh.length&&$('shade').classList.contains('open')){toast((fresh[0].title||'Уведомление')+': '+String(fresh[0].body||'').split(String.fromCharCode(10))[0],{label:'К выездам',run:()=>{hide();screen='На выезде';render();window.scrollTo(0,0)}});return}
   if(fresh.length)show('<button class="x" id="close">×</button><h2>'+esc(fresh[0].title||'Уведомление')+'</h2>'+fresh.map(n=>'<div class="notice"><div class="tasktext">'+esc(n.body||'')+'</div><small>'+esc(taskTime(n.createdAt))+'</small></div>').join('')+'<div class="foot"><button class="action" id="cancel">Закрыть</button><button class="action primary" id="noticeGo">К выездам</button></div>'),$('noticeGo').onclick=()=>{hide();screen='На выезде';render();window.scrollTo(0,0)};
 }
+
+/* ---------- напоминалка ---------- */
+// reminders/{id}: {text, at (ISO), createdBy, createdAt, status:'open'|'done', doneAt, pushPending}.
+// Пишет любой сотрудник; видят все; пуш в назначенное время — автору (tools/notify_tasks.py).
+const ALARM='<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="13" r="8"/><path d="M12 9v4l2.5 2"/><path d="M5 3 2 6"/><path d="m22 6-3-3"/></svg>';
+let remTab='mine',remEdit=null;
+const remMine=r=>!store.user||String(r.createdBy||'').toLowerCase()===myEmail();
+const remOpen=r=>r.status!=='done';
+const remDue=r=>remOpen(r)&&r.at&&new Date(r.at)<=new Date();
+const remCanEdit=r=>store.isAdmin||remMine(r);
+function remBadge(){let b=$('remBtn');if(!b)return;let mine=(db.reminders||[]).filter(r=>remOpen(r)&&remMine(r)),due=mine.filter(remDue).length;
+  b.querySelector('em').textContent=due||mine.length||'';b.querySelector('em').className=due?'due':mine.length?'':'zero'}
+function remWhen(iso){let d=new Date(iso);if(isNaN(d))return '';let t=d.toLocaleTimeString('ru-RU',{hour:'2-digit',minute:'2-digit'}),k=toLocalInput(iso).slice(0,10),now=new Date(),z=n=>toLocalInput(new Date(now.getFullYear(),now.getMonth(),now.getDate()+n).toISOString()).slice(0,10);
+  return (k===z(0)?'сегодня':k===z(1)?'завтра':k===z(-1)?'вчера':d.toLocaleDateString('ru-RU',{day:'numeric',month:'long'}))+', '+t}
+function remRow(r){
+  let due=remDue(r);
+  return '<div class="remrow'+(remOpen(r)?'':' done')+(due?' due':'')+'"><label class="tcheck"><input type="checkbox" data-rem-check="'+esc(r.id)+'"'+(remOpen(r)?'':' checked')+(remCanEdit(r)?'':' disabled')+'><span></span></label>'
+    +'<div class="remmain"><div class="remtext">'+esc(r.text)+'</div><div class="remmeta"><b>'+(due?'Пора: ':'')+esc(remWhen(r.at))+'</b>'+(remTab==='all'||!remMine(r)?' · '+esc(staffName(r.createdBy)):'')+'</div></div>'
+    +(remCanEdit(r)?'<button type="button" class="deBtn" data-rem-edit="'+esc(r.id)+'" aria-label="Изменить">✎</button>':'')+'</div>'}
+function remindersModal(){
+  remEdit=null;
+  let all=(db.reminders||[]).filter(r=>remTab==='all'||remMine(r)),open=all.filter(remOpen).sort((a,b)=>String(a.at).localeCompare(String(b.at))),done=all.filter(r=>!remOpen(r)).sort((a,b)=>String(b.doneAt||'').localeCompare(String(a.doneAt||''))).slice(0,15);
+  show('<button class="x" id="close">×</button><h2>Напоминалка</h2>'
+    +'<button class="action primary remnew" id="remNew" type="button">＋ Новое напоминание</button>'
+    +(store.user?'<div class="seg remseg">'+[['mine','Мои'],['all','Все']].map(([v,l])=>'<label><input type="radio" name="remtab" value="'+v+'"'+(remTab===v?' checked':'')+'><span>'+l+'</span></label>').join('')+'</div>':'')
+    +(open.length?open.map(remRow).join(''):'<div class="empty small">Напоминаний нет</div>')
+    +(done.length?'<details class="remdone"><summary>Сделано · '+done.length+'</summary>'+done.map(remRow).join('')+'</details>':''));
+  $('remNew').onclick=()=>remForm();
+  document.querySelectorAll('input[name=remtab]').forEach(i=>i.onchange=()=>{remTab=i.value;remindersModal()});
+  document.querySelectorAll('[data-rem-edit]').forEach(b=>b.onclick=()=>remForm(b.dataset.remEdit));
+  document.querySelectorAll('[data-rem-check]').forEach(c=>c.onchange=async()=>{let r=(db.reminders||[]).find(z=>z.id===c.dataset.remCheck);if(!r)return;c.disabled=true;
+    try{await api().updateReminder(r.id,c.checked?{status:'done',doneAt:new Date().toISOString()}:{status:'open',doneAt:'',pushPending:!remDue(r)});remindersModal();remBadge()}catch(err){console.error(err);c.checked=!c.checked;c.disabled=false;toast(errText(err))}});
+}
+function remForm(id,back){
+  let r=id?(db.reminders||[]).find(z=>z.id===id):null;if(id&&!r)return;
+  let d0=new Date(),at=r?r.at:new Date(d0.getFullYear(),d0.getMonth(),d0.getDate()+1,10,0).toISOString();
+  let quick=[['Через час',()=>new Date(Date.now()+36e5)],['Через 3 часа',()=>new Date(Date.now()+3*36e5)],['Вечером 19:00',()=>{let d=new Date();d.setHours(19,0,0,0);if(d<=new Date())d.setDate(d.getDate()+1);return d}],['Завтра 10:00',()=>{let d=new Date();d.setDate(d.getDate()+1);d.setHours(10,0,0,0);return d}]];
+  show('<button class="x" id="close">×</button><h2>'+(r?'Изменить напоминание':'Новое напоминание')+'</h2><form id="remForm">'
+    +'<div class="field"><label>Что напомнить</label><textarea name="text" rows="3" maxlength="500" required placeholder="Например: отдал 2 сопли свету (Ерлан) — забрать после демонтажа">'+esc(r?r.text:'')+'</textarea></div>'
+    +'<div class="field"><label>Когда напомнить</label><input type="datetime-local" name="at" id="remAt" required value="'+esc(toLocalInput(at))+'"><div class="remquick">'+quick.map(([l],i)=>'<button type="button" class="remchip" data-q="'+i+'">'+l+'</button>').join('')+'</div></div>'
+    +'<div class="foot">'+(r?'<button class="action danger" type="button" id="remDel">Удалить</button>':'')+'<button class="action" type="button" id="remBack">Назад</button><button class="action primary" id="remSave">Сохранить</button></div></form>');
+  document.querySelectorAll('.remquick [data-q]').forEach(b=>b.onclick=()=>{$('remAt').value=toLocalInput(quick[+b.dataset.q][1]().toISOString())});
+  $('remBack').onclick=()=>remindersModal();
+  if($('remDel'))$('remDel').onclick=async()=>{if(!confirm('Удалить напоминание?'))return;try{await api().deleteReminder(r.id);remindersModal();remBadge();toast('Напоминание удалено')}catch(err){toast(errText(err))}};
+  $('remForm').onsubmit=async e=>{e.preventDefault();let f=Object.fromEntries(new FormData(e.target)),text=String(f.text||'').trim().slice(0,500),when=new Date(f.at);
+    if(!text)return toast('Напишите, о чём напомнить');if(isNaN(when))return toast('Укажите день и время');
+    $('remSave').disabled=true;let iso=when.toISOString();
+    try{if(r)await api().updateReminder(r.id,{text,at:iso,status:'open',doneAt:'',pushPending:true});
+      else await api().saveReminder({id:'r-'+Date.now().toString(36)+'-'+Math.random().toString(36).slice(2,7),text,at:iso,createdBy:myEmail(),createdAt:new Date().toISOString(),status:'open',doneAt:'',pushPending:true});
+      try{localStorage.removeItem(KP+'-rem-seen-'+(r?r.id:''))}catch(err){}
+      remindersModal();remBadge();toast('Напомню '+remWhen(iso))}catch(err){console.error(err);$('remSave').disabled=false;toast(errText(err))}};
+}
+// Пока приложение открыто — показываем наступившее напоминание сразу (пуш придёт и так).
+function remCheckDue(){
+  remBadge();
+  let fresh=(db.reminders||[]).filter(r=>remDue(r)&&remMine(r)&&!localStorage.getItem(KP+'-rem-seen-'+r.id));if(!fresh.length)return;
+  fresh.forEach(r=>{try{localStorage.setItem(KP+'-rem-seen-'+r.id,'1')}catch(err){}});
+  if($('shade').classList.contains('open')){toast('Напоминание: '+fresh[0].text,{label:'Открыть',run:()=>remindersModal()});return}
+  show('<button class="x" id="close">×</button><h2>Напоминание</h2>'+fresh.map(r=>'<div class="notice"><div class="tasktext">'+esc(r.text)+'</div><small>'+esc(remWhen(r.at))+'</small></div>').join('')
+    +'<div class="foot"><button class="action" type="button" id="remLater">Через час</button><button class="action primary" type="button" id="remDone">Готово</button></div>');
+  $('remDone').onclick=async()=>{try{for(const r of fresh)await api().updateReminder(r.id,{status:'done',doneAt:new Date().toISOString()});hide();remBadge()}catch(err){toast(errText(err))}};
+  $('remLater').onclick=async()=>{let iso=new Date(Date.now()+36e5).toISOString();try{for(const r of fresh){await api().updateReminder(r.id,{at:iso,pushPending:true});try{localStorage.removeItem(KP+'-rem-seen-'+r.id)}catch(err){}}hide();remBadge();toast('Напомню через час')}catch(err){toast(errText(err))}};
+}
+(function(){let tr=document.querySelector('.topright');if(!tr)return;
+  let b=document.createElement('button');b.className='themebtn rembtn';b.id='remBtn';b.type='button';b.title='Напоминалка';b.setAttribute('aria-label','Напоминалка');b.innerHTML=ALARM+'<em class="zero"></em>';
+  b.onclick=e=>{e.stopPropagation();remindersModal()};tr.insertBefore(b,tr.firstChild);
+  setInterval(remCheckDue,30000)})();
 function goTasks(){screen='Задачи';render();window.scrollTo(0,0)}
-function readHash(){if(location.hash!=='#tasks')return;try{history.replaceState(null,'',location.pathname+location.search)}catch(err){}hide();goTasks()}
+function readHash(){if(location.hash==='#rem'){try{history.replaceState(null,'',location.pathname+location.search)}catch(err){}setTimeout(remindersModal,600);return}if(location.hash!=='#tasks')return;try{history.replaceState(null,'',location.pathname+location.search)}catch(err){}hide();goTasks()}
 
 /* ---------- списки текстом ---------- */
 const pickedRows=()=>Object.entries(drafts).map(([id,n])=>({x:db.items.find(x=>String(x.id)===id),qty:Number(n)})).filter(r=>r.x&&r.qty>0);

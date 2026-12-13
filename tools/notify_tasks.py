@@ -115,6 +115,40 @@ def summary(s, project, docs, now=None):
     s.patch(mark, json={'fields': {'at': {'timestampValue': datetime.now(timezone.utc).strftime('%Y-%m-%dT%H:%M:%SZ')}}})
 
 
+def reminders(s, project, docs, now=None):
+    """Напоминалка: когда наступило время — пуш автору напоминания."""
+    now = now or datetime.now(timezone.utc)
+    r = s.post(docs + ':runQuery', json={'structuredQuery': {
+        'from': [{'collectionId': 'reminders'}],
+        'where': {'fieldFilter': {'field': {'fieldPath': 'pushPending'}, 'op': 'EQUAL', 'value': {'booleanValue': True}}},
+        'limit': 300}})
+    r.raise_for_status()
+    due = []
+    for x in r.json():
+        if 'document' not in x: continue
+        d = x['document']; rem = fields(d)
+        try: at = datetime.fromisoformat(str(rem.get('at') or '').replace('Z', '+00:00'))
+        except ValueError: at = None
+        if rem.get('status') == 'done' or at is None or at <= now: due.append((d, rem))
+    if not due: return
+    tokens = load_tokens(s, docs)
+    for d, rem in due:
+        doc_id = d['name'].rsplit('/', 1)[1]
+        sent = retry = 0
+        if rem.get('status') != 'done' and rem.get('at'):
+            body = str(rem.get('text') or '')
+            if len(body) > 500: body = body[:497] + '…'
+            data = {'title': 'Напоминание', 'body': body, 'url': SITE_URL + '#rem', 'tag': 'rem-' + doc_id[:60]}
+            sent, retry = push(s, project, docs, tokens, {str(rem.get('createdBy') or '').lower()}, data)
+            if retry and not sent: continue                       # попробуем в следующий запуск
+        r = s.patch(f'{docs}/reminders/{urllib.parse.quote(doc_id, safe="")}', params=[
+            ('updateMask.fieldPaths', 'pushPending'), ('updateMask.fieldPaths', 'pushSent'),
+            ('currentDocument.updateTime', d['updateTime'])], json={'fields': {
+                'pushPending': {'booleanValue': False}, 'pushSent': {'integerValue': str(sent)}}})
+        if not r.ok and r.status_code not in (400, 404, 409): r.raise_for_status()
+        print(f'Напоминание: отправлено устройств: {sent}')      # текст в публичный журнал не пишем
+
+
 def main():
     if not os.environ.get('FIREBASE_SA'):
         print('Секрет FIREBASE_SA ещё не добавлен — пропускаю'); return
@@ -142,6 +176,10 @@ def main():
     notices = [x['document'] for x in r.json() if 'document' in x] if r.ok else []
     if not r.ok: print('notices', r.status_code)
     print('Задач к отправке:', len(pending), '· уведомлений:', len(notices))
+    try:
+        reminders(s, project, docs)
+    except Exception as e:
+        print('Напоминалка: ошибка', e)
     try:
         summary(s, project, docs)
     except Exception as e:                                       # итог — не главное, отправку задач не ломаем
